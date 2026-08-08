@@ -1,0 +1,25 @@
+[package]
+name = "ptzcam-mcp"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.88"
+description = "PTZ camera control MCP server: V4L2 pan/tilt/zoom and Sony VISCA (serial and IP)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/JLFN/ptzcam-mcp"
+homepage = "https://github.com/JLFN/ptzcam-mcp"
+documentation = "https://docs.rs/ptzcam-mcp"
+keywords = ["mcp", "ptz", "camera", "visca", "v4l2"]
+categories = ["development-tools", "command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+rmcp = { version = "3.1.0", features = ["transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-serial = "5"
+
+[profile.release]
+strip = true
