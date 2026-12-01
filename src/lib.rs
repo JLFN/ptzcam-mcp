@@ -696,7 +696,7 @@ impl PtzcamServer {
     }
 
     /// VISCA raw frame.
-    #[tool(description = "Send a raw VISCA command frame as hex and return the raw completion bytes. Accepts either form: with the address header ('81010604' sends pan-tilt home as-is) or without it ('01010604' is addressed from `address` and wrapped). The 0xFF terminator is optional. Use for commands the structured tools do not cover.")]
+    #[tool(description = "Send a raw VISCA command frame as hex and return the raw completion bytes. Accepts either form: with the address header ('81010604' sends pan-tilt home as-is) or without it ('010604' is addressed from `address` and wrapped). The 0xFF terminator is optional. Use for commands the structured tools do not cover.")]
     pub(crate) async fn ptzcam_visca_raw(&self, Parameters(req): Parameters<ViscaRawRequest>) -> String {
         let mut payload = match hex_decode(&req.frame) {
             Ok(b) => b,

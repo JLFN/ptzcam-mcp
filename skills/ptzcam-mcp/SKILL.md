@@ -90,7 +90,7 @@ Every VISCA subcommand also takes `--address 1..=7` (default 1) and
 
 `--frame` accepts both forms. A frame starting with an address byte (`0x8x`)
 is sent as given: `--frame 81010604` sends `81 01 06 04 FF`. A frame without
-the header is addressed from `--address`: `--frame 01010604` sends the same
+the header is addressed from `--address`: `--frame 010604` sends the same
 bytes. The `0xFF` terminator is optional.
 
 ## Configuration
