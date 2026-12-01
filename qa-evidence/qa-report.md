@@ -3,7 +3,9 @@
 QA gate for the native CLI added in 49881a4 and documented in 6c17a5d.
 Model: DeepSeek CC, which resolves to the registered slug
 deepseek-v4.1-CC-flash ([model."deepseek-v4.1-CC-flash"] in the operator's
-config.toml). Branch: main at 6c17a5d406b86e1fcec9db6f676b15698c730293.
+config.toml). Branch: main; the code under test is at
+6c17a5d406b86e1fcec9db6f676b15698c730293, and the report itself was committed
+at d6de1d9 and extended after the live motion test described below.
 Binary under test: bin/ptzcam-mcp, ELF 64-bit x86-64, size 4004240 bytes,
 mtime 2026-12-01 09:25:33 +0100, --version prints ptzcam-mcp 0.1.1. The binary
 is newer than every source file it was built from (src/main.rs 09:21:44,
@@ -15,34 +17,41 @@ changes only skills/ptzcam-mcp/SKILL.md, which this gate read as documentation.
 
 Scope of this gate: every command the in-repo skills document (skills/ptzcam-mcp
 and skills/ptzcam-calibrate), the binary's own --help surface, the read-only
-runtime commands, and the no-subcommand stdio path. No source file was modified;
+runtime commands, the no-subcommand stdio path, plus one live V4L2 motion test
+that was added after the first pass. The live VISCA path could not be exercised
+on hardware because the account has no access to the serial node; that surface
+is recorded as BLOCKED with the evidence. No source file was modified;
 git diff over src, Cargo.toml, Cargo.lock, skills, README.md, tests, and
 docs/SETUP.md is empty at the end of the run.
 
-Method notes. The camera's position never changed. Movement commands were
-exercised through paths that fail before a write, through the loopback
-VISCA-over-IP mock described below, or through ptzcam-calibrate-probe, whose
-whole documented contract is "move one control, then return to the origin".
-Two probe calls were made (pan direction -1 and zoom direction +1) and both
-reported a return to the recorded start; the position read afterwards is the
-original pan 0, tilt 0, zoom 100.
+Method notes. The camera was moved exactly once, deliberately, as a live
+motion test added after the first pass of this gate, and it was returned to the
+position it started in; that test is recorded under COMMAND live V4L2 motion
+below and its read-backs are the only movement evidence with real hardware
+behind it. Apart from that test, movement commands were exercised through paths
+that fail before a write, through the loopback VISCA-over-IP mock described
+below, or through ptzcam-calibrate-probe, whose whole documented contract is
+"move one control, then return to the origin". Two probe calls were made (pan
+direction -1 and zoom direction +1) and both reported a return to the recorded
+start.
 
-Two V4L2 control writes did occur on the position device, and neither moved an
-axis. The first was a test command, ptzcam-v4l2-move --pan-speed 0 --pan 0;
---pan 0 re-wrote Pan with its own current value, and the speed write moved
-Pan, Speed off the value the camera held at that moment. The second was the
-restore pass, ptzcam-v4l2-move --pan-speed 0 --tilt-speed 4, which set
-Pan, Speed to 0 and Tilt, Speed to 4. The earliest VIDIOC_G_CTRL read of this
-session, taken before any write from this gate, returned pan_speed=0 and
-tilt_speed=4, and the final read is identical: pan_speed=0, tilt_speed=4
-against a control range of 0..=4 with driver default 1. One caveat is recorded
-rather than hidden: the read just before that restore returned pan_speed=4,
-which does not match the value read earlier in the same session, and the cause
-was not established. The restore targeted the first observed values because
-those are the only ones this gate has evidence for as the pre-test state; if
-the control had in fact drifted to 4, the restore puts it back to 0 instead.
-The position was read after every step and never changed: pan 0, tilt 0,
-zoom 100.
+Two V4L2 control writes occurred on the position device outside the motion
+test, and neither moved an axis. The first was a test command,
+ptzcam-v4l2-move --pan-speed 0 --pan 0; --pan 0 re-wrote Pan with its own
+current value, and the speed write moved Pan, Speed off the value the camera
+held at that moment. The second was the restore pass,
+ptzcam-v4l2-move --pan-speed 0 --tilt-speed 4, which set Pan, Speed to 0 and
+Tilt, Speed to 4. The earliest VIDIOC_G_CTRL read of this session, taken before
+any write from this gate, returned pan_speed=0 and tilt_speed=4, and the final
+read after the motion test is identical: pan_speed=0, tilt_speed=4 against a
+control range of 0..=4 with driver default 1. One caveat is recorded rather
+than hidden: the read just before that restore returned pan_speed=4, which does
+not match the value read earlier in the same session, and the cause was not
+established. The restore targeted the first observed values because those are
+the only ones this gate has evidence for as the pre-test state; if the control
+had in fact drifted to 4, the restore puts it back to 0 instead. The position
+was read after every step: pan 0, tilt 0, zoom 100 before the motion test and
+again after its restore.
 
 Tooling used for read-only device reads: a one-shot Python ioctl probe
 (VIDIOC_G_CTRL and VIDIOC_QUERY_EXT_CTRL) and ptzcam-mcp ptzcam-v4l2-status.
@@ -84,8 +93,9 @@ PASS. Exits 0 and prints device, position, and ranges; `jq -e '.device and
 .position and .ranges and (has("error")|not)'` exits 0, which is the exact
 acceptance the skill's Verification section states. With a missing device it
 exits 1 and prints a top-level error object plus the summary line on stderr,
-as documented. The position was read before and after the whole gate and is
-unchanged: pan 0, tilt 0, zoom 100.
+as documented. The position was read before and after the whole gate and
+returns the same values, pan 0, tilt 0, zoom 100; the live motion test in the
+next section moved it deliberately and restored it.
 
 COMMAND ptzcam-v4l2-move
 PASS. --help lists --pan, --tilt, --zoom, --pan-speed, --tilt-speed with the
@@ -101,8 +111,56 @@ without querying or clamping the speed range. That was observed directly: a
 --pan-speed 0 request left Pan, Speed at 0 and a --tilt-speed 4 request left
 Tilt, Speed at 4, both accepted silently by a control whose range is 0..=4, so
 the documented 1..=24 range does not describe this device. No pan or tilt
-position was commanded, so the motor effect of these speed writes is untested
+position was commanded by those speed writes, so their motor effect is
+untested; the position path itself is covered by the live motion test below.
+
+COMMAND live V4L2 motion
+PASS. This is the one surface with real hardware behind it, run after the
+first pass at the operator's request. Command sequence and output, all through
+<project-root>/bin/ptzcam-mcp, the absolute path that resolves to the same
+binary tested above:
+
+- ptzcam-v4l2-status before: position {"pan":0,"tilt":0,"zoom":100}
+  (12:33:02 +01:00).
+- ptzcam-v4l2-move --pan 20000: exits 0, {"ok":true,
+  "position":{"pan":20000,"tilt":0,"zoom":100}} (12:33:05).
+- ptzcam-v4l2-status after the move: {"device":"/dev/video2",
+  "position":{"pan":20000,"tilt":0,"zoom":100},
+  "ranges":{"pan":{"max":612000,"min":-612000},
+  "tilt":{"max":324000,"min":-324000},"zoom":{"max":750,"min":5}}}
+  (12:33:13).
+- ptzcam-v4l2-move --pan 0 --tilt 0: exits 0, {"ok":true,
+  "position":{"pan":0,"tilt":0,"zoom":100}} (12:33:16).
+- ptzcam-v4l2-status after the restore: pan 0, tilt 0, zoom 100 (12:33:22),
+  and unchanged on a second read two seconds later.
+
+The PASS is based on the read-back, not on the exit status: the independent
+ptzcam-v4l2-status read returned pan 20000 after the move, so the position
+control actually changed, and tilt and zoom were untouched by a pan-only
+command. The restore moved it back to the pre-test pan 0, tilt 0, and the
+position is back to the state this gate found. During the motion the
+calibrate-probe path was not used and no VISCA frame was sent.
+
+COMMAND ptzcam-visca-inquiry (live serial)
+BLOCKED. The live VISCA path cannot be tested in this environment. The
+requested check, `ptzcam-mcp ptzcam-visca-inquiry --kind power`, exits 1 and
+prints {"error":"open serial port /dev/ttyUSB0"} with
+"Error: the tool reported an error" on stderr. The cause is permissions, not
+the binary: the account holds neither the dialout group nor an ACL entry on
+the node, and both the read and the write access tests on /dev/ttyUSB0 fail.
+The same command is the skill's own failure row for a missing or unpermitted
+port, and the skill's note that this needs dialout membership is confirmed
 here.
+
+Consequence for the rest of this surface: no VISCA frame can be sent or
+received on real hardware from this account, so every VISCA command's live
+behaviour is unverified. The command-line parsing, frame construction and
+response parsing for all of them are still covered by the loopback IP mocks
+recorded under their own COMMAND entries, and by the 39 unit tests, but that is
+synthetic. The check that would settle the real path is a session with dialout
+membership, then `ptzcam-mcp ptzcam-visca-inquiry --kind power`. BLOCKED is not
+a PASS and does not count toward the verdict; it is recorded here so the
+unverified area is explicit rather than silently absent.
 
 COMMAND ptzcam-visca-inquiry
 PASS. --help lists --kind power, zoom, pan_tilt, version plus --address and
@@ -113,12 +171,10 @@ raw_hex 00000604, pan_tilt {"pan":100,"tilt":200} with raw_hex
 0064000000c80000, version {} with raw_hex 0001. The mock log shows the
 expected inquiry frames on the wire, 81090400, 81090447, 81090612 and
 81090002. Against the real serial port every kind exits 1 with
-"open serial port /dev/ttyUSB0" because this account is not in the dialout
-group (the account's groups are sudo, plugdev and users; /dev/ttyUSB0 is
-root:dialout crw-rw---- with no ACL for this account), which is the documented
-failure row and
-not a binary defect. A bad kind exits 1 with "unknown inquiry kind 'bogus';
-use power, zoom, pan_tilt or version".
+"open serial port /dev/ttyUSB0"; that is the environment block recorded under
+COMMAND ptzcam-visca-inquiry (live serial) above, and the string is the
+skill's documented failure row rather than a binary defect. A bad kind exits 1
+with "unknown inquiry kind 'bogus'; use power, zoom, pan_tilt or version".
 
 COMMAND ptzcam-visca-pan-tilt
 PASS. --help shows --pan and --tilt required, --mode default absolute,
@@ -374,5 +430,18 @@ Notes outside the CLI gate (not counted in the verdict)
   (mermaid-mcp, rustdocs) and from --json, so the doctor lookup does not see
   the [mcp_servers.*] tables this config uses; the defect is in the setup
   instruction, not in this project's registration.
+
+Verdict rationale
+
+The live hardware question this gate was extended for is answered: V4L2 pan
+motion works, the read-back changed to 20000 and returned to 0, and the one
+remaining movement surface, VISCA over the serial dongle, is blocked by
+permissions rather than by the binary. Neither changes the verdict. Five
+documented surfaces still fail (the preset command in the Remote vocabulary
+table, the raw-frame help example, the move-dir zoom default, the nonexistent
+list-cameras, and the unqualified v4l2-status), and a BLOCKED surface is by
+definition not a PASS, so this report cannot end with an overall PASS. The
+motion test PASS does upgrade ptzcam-v4l2-move from "exercised without moving"
+to verified on hardware.
 
 verdict: overall FAIL
