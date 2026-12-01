@@ -22,6 +22,7 @@
 //!   - ptzcam_move_dir                logical move (up/down/left/right/zoom) via calibration
 
 pub mod calibration;
+pub mod cli;
 pub mod transport;
 pub mod v4l2;
 pub mod visca;
@@ -132,10 +133,10 @@ fn err_json(e: &anyhow::Error) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct EmptyRequest {}
+pub(crate) struct EmptyRequest {}
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct V4l2MoveRequest {
+pub(crate) struct V4l2MoveRequest {
     /// Absolute pan position in V4L2 units (device range, e.g. -612000..612000). Omit to leave unchanged.
     pan: Option<i64>,
     /// Absolute tilt position in V4L2 units (e.g. -324000..324000). Omit to leave unchanged.
@@ -149,7 +150,7 @@ struct V4l2MoveRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaBaseRequest {
+pub(crate) struct ViscaBaseRequest {
     /// Which inquiry to run: power, zoom, pan_tilt, or version.
     kind: String,
     /// VISCA camera address 1..=7 (default 1).
@@ -159,7 +160,7 @@ struct ViscaBaseRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaPanTiltRequest {
+pub(crate) struct ViscaPanTiltRequest {
     /// Move mode: "absolute" (default) or "relative".
     mode: Option<String>,
     /// Pan speed 1..=24 (default 12).
@@ -177,7 +178,7 @@ struct ViscaPanTiltRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaZoomRequest {
+pub(crate) struct ViscaZoomRequest {
     /// Zoom mode: "absolute" (20-bit value), "tele", "wide", or "stop".
     mode: String,
     /// Zoom position for mode "absolute" (0..0xFFFFF, camera-dependent scale).
@@ -189,7 +190,7 @@ struct ViscaZoomRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaPresetRequest {
+pub(crate) struct ViscaPresetRequest {
     /// Operation: "set", "recall", or "clear".
     op: String,
     /// Preset number 0..=255 (most cameras support 0..=5 or 0..=9).
@@ -201,7 +202,7 @@ struct ViscaPresetRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaPowerRequest {
+pub(crate) struct ViscaPowerRequest {
     /// "on", "off", or "status" (default status).
     action: Option<String>,
     /// VISCA camera address 1..=7 (default 1).
@@ -211,7 +212,7 @@ struct ViscaPowerRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaAddrRequest {
+pub(crate) struct ViscaAddrRequest {
     /// VISCA camera address 1..=7 (default 1).
     address: Option<u8>,
     /// Transport: "serial" (default) or "ip".
@@ -219,7 +220,7 @@ struct ViscaAddrRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaDriveRequest {
+pub(crate) struct ViscaDriveRequest {
     /// Direction to move: "up", "down", "left", "right", or a diagonal
     /// "upleft", "upright", "downleft", "downright"; "stop" halts immediately.
     direction: String,
@@ -237,7 +238,7 @@ struct ViscaDriveRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaFocusRequest {
+pub(crate) struct ViscaFocusRequest {
     /// Focus action: "far", "near", "stop", "auto", "manual", or "absolute".
     action: String,
     /// Focus position for action "absolute" (20-bit, camera-dependent scale).
@@ -249,7 +250,7 @@ struct ViscaFocusRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct CalibrateProbeRequest {
+pub(crate) struct CalibrateProbeRequest {
     /// Control to probe: "pan", "tilt", or "zoom".
     control: String,
     /// Direction: 1 (increase the control value) or -1 (decrease it).
@@ -261,7 +262,7 @@ struct CalibrateProbeRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct MoveDirRequest {
+pub(crate) struct MoveDirRequest {
     /// Logical direction: up, down, left, right, zoom_in, zoom_out, or a
     /// diagonal (upleft, upright, downleft, downright). Uses the calibration
     /// file to map to the correct control and sign.
@@ -276,7 +277,7 @@ struct MoveDirRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-struct ViscaRawRequest {
+pub(crate) struct ViscaRawRequest {
     /// Raw VISCA command frame as hex bytes without the 0xFF terminator,
     /// e.g. "81010604" for pan-tilt home.
     frame: String,
@@ -294,7 +295,7 @@ struct ViscaRawRequest {
 impl PtzcamServer {
     /// Overall camera state.
     #[tool(description = "Report the PTZ camera server state: which transports are configured (V4L2 device, VISCA serial port, VISCA over IP), the current V4L2 pan/tilt/zoom position with ranges, and whether the serial port exists. Call this first to learn what is available before issuing move commands.")]
-    async fn ptzcam_status(&self, Parameters(_req): Parameters<EmptyRequest>) -> String {
+    pub(crate) async fn ptzcam_status(&self, Parameters(_req): Parameters<EmptyRequest>) -> String {
         let mut pos = None;
         let mut ranges = None;
         let mut v4l2_err = None;
@@ -320,7 +321,7 @@ impl PtzcamServer {
 
     /// V4L2 position and ranges.
     #[tool(description = "Read the current pan/tilt/zoom position and the device ranges from the V4L2 video node. Values are in V4L2 control units (for this camera: pan roughly -612000..612000, tilt -324000..324000, zoom 5..750). Use for monitoring before deciding a move.")]
-    async fn ptzcam_v4l2_status(&self, Parameters(_req): Parameters<EmptyRequest>) -> String {
+    pub(crate) async fn ptzcam_v4l2_status(&self, Parameters(_req): Parameters<EmptyRequest>) -> String {
         let mut b = match self.v4l2() {
             Ok(b) => b,
             Err(e) => return err_json(&e),
@@ -336,7 +337,7 @@ impl PtzcamServer {
 
     /// Absolute V4L2 move.
     #[tool(description = "Move the camera to an absolute pan/tilt/zoom position over V4L2. Provide only the axes to change; each value is clamped to the device range. Optional pan_speed/tilt_speed (1..=24) set the V4L2 speed controls. Waits briefly for the motors to settle, then returns the resulting position read back from the device.")]
-    async fn ptzcam_v4l2_move(&self, Parameters(req): Parameters<V4l2MoveRequest>) -> String {
+    pub(crate) async fn ptzcam_v4l2_move(&self, Parameters(req): Parameters<V4l2MoveRequest>) -> String {
         let mut b = match self.v4l2() {
             Ok(b) => b,
             Err(e) => return err_json(&e),
@@ -363,7 +364,7 @@ impl PtzcamServer {
 
     /// VISCA inquiry.
     #[tool(description = "Run a read-only VISCA inquiry over serial or IP. kind: 'power' (on/off), 'zoom' (current zoom position), 'pan_tilt' (current pan/tilt), 'version' (model and version). Returns the parsed value plus the raw response bytes.")]
-    async fn ptzcam_visca_inquiry(&self, Parameters(req): Parameters<ViscaBaseRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_inquiry(&self, Parameters(req): Parameters<ViscaBaseRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let frame = match req.kind.as_str() {
             "power" => visca::inq_power(addr),
@@ -397,7 +398,7 @@ impl PtzcamServer {
 
     /// VISCA pan-tilt move.
     #[tool(description = "Move pan/tilt over VISCA. mode 'absolute' (default) moves to a position; mode 'relative' applies offsets. pan/tilt are 16-bit signed values; pan_speed/tilt_speed 1..=24 (default 12). Returns the raw completion plus the new position from a follow-up inquiry.")]
-    async fn ptzcam_visca_pan_tilt(&self, Parameters(req): Parameters<ViscaPanTiltRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_pan_tilt(&self, Parameters(req): Parameters<ViscaPanTiltRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let ps = req.pan_speed.unwrap_or(12).clamp(1, 24);
         let ts = req.tilt_speed.unwrap_or(12).clamp(1, 24);
@@ -422,7 +423,7 @@ impl PtzcamServer {
 
     /// VISCA zoom.
     #[tool(description = "Control zoom over VISCA. mode 'absolute' sets a 20-bit zoom position (zoom param); 'tele' zooms in, 'wide' zooms out, 'stop' halts. Returns the raw completion and the current zoom from an inquiry.")]
-    async fn ptzcam_visca_zoom(&self, Parameters(req): Parameters<ViscaZoomRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_zoom(&self, Parameters(req): Parameters<ViscaZoomRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let frame = match req.mode.as_str() {
             "absolute" => match req.zoom {
@@ -449,7 +450,7 @@ impl PtzcamServer {
 
     /// VISCA home.
     #[tool(description = "Send the camera to its home position (pan/tilt center) over VISCA.")]
-    async fn ptzcam_visca_home(&self, Parameters(req): Parameters<ViscaAddrRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_home(&self, Parameters(req): Parameters<ViscaAddrRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         match self.visca_cmd(req.transport.as_deref().unwrap_or("serial"), &visca::pan_tilt_home(addr)).await {
             Ok(data) => serde_json::json!({ "ok": true, "completion_hex": hex(&data) }).to_string(),
@@ -459,7 +460,7 @@ impl PtzcamServer {
 
     /// VISCA preset.
     #[tool(description = "Manage pan/tilt/zoom presets over VISCA. op 'set' stores the current position, 'recall' moves to a stored preset, 'clear' removes it. preset is the preset number (0..=255; camera-dependent, commonly 0..=5).")]
-    async fn ptzcam_visca_preset(&self, Parameters(req): Parameters<ViscaPresetRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_preset(&self, Parameters(req): Parameters<ViscaPresetRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let op = match req.op.as_str() {
             "set" => visca::PresetOp::Set,
@@ -475,7 +476,7 @@ impl PtzcamServer {
 
     /// VISCA power.
     #[tool(description = "Control camera power over VISCA. action 'on' powers the camera, 'off' powers it down, 'status' (default) reports whether it is on. Returns the power state.")]
-    async fn ptzcam_visca_power(&self, Parameters(req): Parameters<ViscaPowerRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_power(&self, Parameters(req): Parameters<ViscaPowerRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let transport = req.transport.as_deref().unwrap_or("serial");
         let action = req.action.as_deref().unwrap_or("status");
@@ -496,7 +497,7 @@ impl PtzcamServer {
 
     /// VISCA raw frame.
     #[tool(description = "Send a raw VISCA command frame as hex (without the 0xFF terminator) and return the raw completion bytes. Use for commands the structured tools do not cover. Example: '81010604' sends pan-tilt home.")]
-    async fn ptzcam_visca_raw(&self, Parameters(req): Parameters<ViscaRawRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_raw(&self, Parameters(req): Parameters<ViscaRawRequest>) -> String {
         let payload = match hex_decode(&req.frame) {
             Ok(b) => b,
             Err(e) => return err_json(&e),
@@ -514,7 +515,7 @@ impl PtzcamServer {
 
     /// VISCA pan-tilt drive (remote arrow buttons).
     #[tool(description = "Drive the camera continuously in a direction, like the remote's arrow buttons: up, down, left, right, or a diagonal (upleft, upright, downleft, downright). The camera moves for duration_ms (default 300) at the given speeds and then stops automatically. Pass direction 'stop' to halt an in-progress move immediately.")]
-    async fn ptzcam_visca_drive(&self, Parameters(req): Parameters<ViscaDriveRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_drive(&self, Parameters(req): Parameters<ViscaDriveRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let ps = req.pan_speed.unwrap_or(12).clamp(1, 24);
         let ts = req.tilt_speed.unwrap_or(12).clamp(1, 24);
@@ -554,7 +555,7 @@ impl PtzcamServer {
 
     /// VISCA focus.
     #[tool(description = "Control focus over VISCA, matching the remote's Far/Near/Auto buttons: 'far' moves focus outward, 'near' inward, 'stop' halts, 'auto' enables autofocus, 'manual' disables it, 'absolute' sets a 20-bit focus position (focus param).")]
-    async fn ptzcam_visca_focus(&self, Parameters(req): Parameters<ViscaFocusRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_focus(&self, Parameters(req): Parameters<ViscaFocusRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         let frame = match req.action.as_str() {
             "far" => visca::focus_far_near(addr, 0x02),
@@ -576,7 +577,7 @@ impl PtzcamServer {
 
     /// VISCA reset.
     #[tool(description = "Send the camera's pan-tilt reset command, which returns it to the mechanically centered position — the remote's Reset button.")]
-    async fn ptzcam_visca_reset(&self, Parameters(req): Parameters<ViscaAddrRequest>) -> String {
+    pub(crate) async fn ptzcam_visca_reset(&self, Parameters(req): Parameters<ViscaAddrRequest>) -> String {
         let addr = req.address.unwrap_or(1);
         match self.visca_cmd(req.transport.as_deref().unwrap_or("serial"), &visca::pan_tilt_reset(addr)).await {
             Ok(data) => serde_json::json!({ "ok": true, "completion_hex": hex(&data) }).to_string(),
@@ -586,7 +587,7 @@ impl PtzcamServer {
 
     /// Calibration probe: move one control and return to origin.
     #[tool(description = "Calibration helper: move ONE control by `direction` * `amount`, wait for the motors to settle, report the position, then return to the starting position. Use this while the user watches the camera: for each of pan/tilt/zoom in both directions, run the probe and ask the user which physical way the camera moved. Record the answers in the calibration file (see the ptzcam-calibrate skill), then use ptzcam-move-dir for logical directions.")]
-    async fn ptzcam_calibrate_probe(&self, Parameters(req): Parameters<CalibrateProbeRequest>) -> String {
+    pub(crate) async fn ptzcam_calibrate_probe(&self, Parameters(req): Parameters<CalibrateProbeRequest>) -> String {
         let mut b = match self.v4l2() {
             Ok(b) => b,
             Err(e) => return err_json(&e),
@@ -639,7 +640,7 @@ impl PtzcamServer {
 
     /// Logical-direction move using the calibration file.
     #[tool(description = "Move the camera in a logical direction using the calibration file: up, down, left, right, zoom_in, zoom_out, or diagonals. Maps the direction through the calibration to the correct V4L2 control and sign, so 'up' moves up even on cameras with swapped or inverted axes. If the direction is not calibrated, run the ptzcam-calibrate procedure first.")]
-    async fn ptzcam_move_dir(&self, Parameters(req): Parameters<MoveDirRequest>) -> String {
+    pub(crate) async fn ptzcam_move_dir(&self, Parameters(req): Parameters<MoveDirRequest>) -> String {
         let cal_path = req
             .calibration
             .as_ref()

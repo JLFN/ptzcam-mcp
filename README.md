@@ -32,9 +32,11 @@ procedure).
 - 15 MCP tools returning JSON: status, position, absolute moves,
   directional drive, zoom, focus, home, reset, presets, power, raw
   frames, calibration probe and logical-direction moves.
+- Native CLI: one subcommand per tool, so any tool runs once from the
+  shell with no MCP client; no subcommand still serves MCP over stdio.
 - Calibration: records which control and sign produce each physical
   direction, so "up" moves up even on swapped-axis cameras.
-- 34 unit tests plus live integration tests gated behind an env flag.
+- 38 unit tests plus live integration tests gated behind an env flag.
 
 ## Installation
 
@@ -47,6 +49,33 @@ cp bin/ptzcam-mcp ~/.local/bin/
 ```
 
 Or from the shared builder: `bash /data/build/linux/build.sh -p /data/ptzcam-mcp-rs`.
+
+## CLI
+
+The binary is both an MCP server and a native CLI. With no arguments it
+serves MCP over stdio, exactly as before, so existing registrations keep
+working. With a subcommand it runs that one tool once, prints the same
+JSON the tool returns, and exits. One subcommand exists per tool, named
+after the tool with hyphens:
+
+```bash
+ptzcam-mcp                                   # MCP server on stdio (default)
+ptzcam-mcp --help                            # every subcommand
+ptzcam-mcp ptzcam-status                     # transports, position, ranges
+ptzcam-mcp ptzcam-v4l2-status                # position and ranges
+ptzcam-mcp ptzcam-v4l2-move --pan 0 --tilt 0 --zoom 5
+ptzcam-mcp ptzcam-visca-inquiry --kind power
+ptzcam-mcp ptzcam-visca-drive --direction left --duration-ms 300
+ptzcam-mcp ptzcam-visca-zoom --mode tele
+ptzcam-mcp ptzcam-calibrate-probe --control pan --direction 1
+ptzcam-mcp ptzcam-move-dir --direction up
+```
+
+VISCA subcommands also take `--address 1..=7` and `--transport serial|ip`.
+Configuration stays in the environment (the table above), so the CLI and
+the server always agree. The exit status is 0 when the tool succeeded and
+non-zero when its JSON carries an `error` field, so a shell can test the
+result directly.
 
 ## Configuration
 
@@ -83,13 +112,14 @@ PTZCAM_SERIAL_BAUD = "9600"
 - `src/transport.rs` — `ViscaTransport` trait (dyn-safe), serial and
   TCP transports, reply reader with duplicate-completion draining.
 - `src/calibration.rs` — axis calibration model and target computation.
-- `src/lib.rs` — `PtzcamServer` with the 15 tools; `src/main.rs` is the
-  stdio entry point.
+- `src/lib.rs` — `PtzcamServer` with the 15 tools; `src/cli.rs` maps each
+  tool to a subcommand; `src/main.rs` is the entry point: stdio MCP when
+  no subcommand is given, one tool otherwise.
 
 ## Testing
 
 ```bash
-cargo test          # 34 unit tests, no hardware needed
+cargo test          # 38 unit tests, no hardware needed
 PTZCAM_LIVE=1 cargo test --test live -- --ignored --nocapture
 ```
 

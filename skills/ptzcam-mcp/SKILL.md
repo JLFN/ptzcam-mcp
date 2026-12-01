@@ -21,6 +21,34 @@ transports:
   camera's CH341 dongle) and VISCA-over-IP (set PTZCAM_IP_HOST when the
   camera is on Ethernet; default port 52381).
 
+## Running one tool from the shell (native CLI)
+
+The ptzcam-mcp binary is also a CLI: one subcommand per tool, named after
+the tool with hyphens. It needs no MCP client and loads nothing into a
+session. Prefer it for one-off calls; `mcp-call` is the fallback when the
+binary is not on the machine.
+
+    ptzcam-mcp --help
+    ptzcam-mcp ptzcam-status
+    ptzcam-mcp ptzcam-v4l2-status
+    ptzcam-mcp ptzcam-v4l2-move --pan 0 --tilt 0 --zoom 5
+    ptzcam-mcp ptzcam-visca-inquiry --kind pan_tilt
+    ptzcam-mcp ptzcam-visca-drive --direction left --duration-ms 300
+    ptzcam-mcp ptzcam-visca-zoom --mode tele
+    ptzcam-mcp ptzcam-calibrate-probe --control pan --direction 1
+    ptzcam-mcp ptzcam-move-dir --direction up
+
+Every VISCA subcommand takes `--address 1..=7` and `--transport
+serial|ip`. Arguments are long flags mirroring the tool parameters. The
+JSON printed is the tool's own reply, and the exit status is non-zero
+when that reply carries an `error` field. With no subcommand the binary
+serves MCP over stdio, which is how the registration runs it.
+
+mcp-call fallback:
+
+    mcp-call ptzcam-mcp --list
+    mcp-call ptzcam-mcp ptzcam_v4l2_status '{}'
+
 ## When to use
 
 - Move the camera: pan, tilt, zoom in/out, home, reset, presets.
