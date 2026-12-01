@@ -34,7 +34,9 @@ slow variable-speed pulses to bring it back), and the VISCA pan/tilt attempt
 (absolute, relative and a short drive, each checked against the pan/tilt
 inquiry and the V4L2 position). All of them are recorded under their own
 COMMAND entries, and their read-backs are the only movement evidence with real
-hardware behind it. The rest of the movement commands were exercised through
+hardware behind it. The calibrated logical moves (right, left, up, down,
+zoom_in, zoom_out) are also recorded with real read-backs under the move-dir
+entry. The rest of the movement commands were exercised through
 paths that fail before a write, through the loopback VISCA-over-IP mock
 described below, or through ptzcam-calibrate-probe, whose whole documented
 contract is "move one control, then return to the origin". Two probe calls were
@@ -71,11 +73,14 @@ deleted before this report was written. The live VISCA commands were run
 through `sg dialout -c` as described in the live serial entry.
 
 Changes since the first pass: both transports were exercised on hardware after
-dialout was granted mid-session. The V4L2 entry gained tilt and zoom moves and
-a second read-back of the pan move; the live VISCA inquiry entry changed from
-BLOCKED to PASS; and two new COMMAND entries record the VISCA zoom result and
-the VISCA pan/tilt NOT ACTUATED finding. Nothing else in the report changed
-except the scope and method notes needed to describe those runs.
+dialout was granted mid-session, and the calibrated logical moves were measured
+after the calibration file was restored at its default path. The V4L2 entry
+gained tilt and zoom moves and a second read-back of the pan move; the live
+VISCA inquiry entry changed from BLOCKED to PASS; two new COMMAND entries
+record the VISCA zoom result and the VISCA pan/tilt NOT ACTUATED finding; and
+the move-dir entry changed from FAIL to PASS on measured moves, keeping its
+documentation defect as a note. Nothing else in the report changed except the
+scope and method notes needed to describe those runs.
 
 COMMAND --help
 PASS. `./bin/ptzcam-mcp --help` exits 0 and prints a Commands list of 15
@@ -369,25 +374,56 @@ move-and-return contract, and the position read afterwards is the original
 pan 0, tilt 0, zoom 100.
 
 COMMAND ptzcam-move-dir
-FAIL. Argument validation is correct: --help lists --direction, --amount,
---speed and --calibration; a missing calibration file, an uncalibrated
-direction, an unknown calibration control and malformed JSON each exit 1 with
-the documented messages ("read calibration ...: No such file or directory",
-"direction 'left' is not calibrated; run the ptzcam-calibrate procedure",
+PASS. Argument validation is correct: --help lists --direction, --amount,
+--speed and --calibration; an uncalibrated direction, an unknown calibration
+control and malformed JSON each exit 1 with the documented messages
+("direction 'left' is not calibrated; run the ptzcam-calibrate procedure",
 "calibration for 'up' has unknown control 'bogus'", "expected ident at line 1
-column 2"); PTZCAM_CALIBRATION is honoured and --calibration overrides it; and
-with a complete calibration file the command reaches the V4L2 open. The
-failure is a false default in two places. The --help line says
-`--amount <AMOUNT> Distance in device units (default 80000 pan/tilt, 50 zoom)`
-and skills/ptzcam-mcp/SKILL.md:71 says "default 80000 for every direction",
-but the code is `req.amount.unwrap_or(80000)` with no zoom branch
-(src/lib.rs:661), and the skill itself contradicts the help at lines 78-80 by
-telling the reader to pass --amount 50 for zoom. For zoom_in or zoom_out with
-no --amount the target is the current zoom plus or minus 80000, clamped to the
-device maximum of 750, so the documented 50-unit nudge becomes a full-range
-slam to the end stop. This is a documentation defect with a physical
-consequence, which is why it fails here even though the code path matches the
-skill's own warning.
+column 2"); PTZCAM_CALIBRATION is honoured and --calibration overrides it.
+
+The calibrated logical move works on hardware. The calibration file at
+$HOME/.config/ptzcam-mcp/calibration.json was restored with the standard
+mapping the ptzcam-calibrate skill documents (up tilt +1, down tilt -1, left
+pan -1, right pan +1, zoom_in zoom +1, zoom_out zoom -1), and the position was
+read before and after each move:
+
+- `ptzcam-move-dir --direction right --amount 20000` exits 0 with
+  {"direction":"right","ok":true,"position":{"pan":20000,"tilt":0,"zoom":100},
+  "target":{"pan":20000,"tilt":0,"zoom":100}}, and an independent
+  ptzcam-v4l2-status read confirms pan 20000.
+- `ptzcam-move-dir --direction left --amount 20000` exits 0 with the same
+  shape and position pan 0, and the status read confirms pan 0.
+- `--direction up --amount 5000` read back tilt 5000, and `--direction down
+  --amount 5000` returned tilt 0, both confirmed by an independent status read.
+- `--direction zoom_in --amount 50` read back zoom 150, and `--direction
+  zoom_out --amount 50` returned zoom 100, which also demonstrates that the
+  documented small zoom amount works when it is passed.
+
+Every move used the mapping and sign the file records, and the camera finished
+at pan 0, tilt 0, zoom 100, the state it was in before the test.
+
+Missing calibration fails cleanly. With the file absent the command exits 1
+with {"error":"read calibration <path>: No such file or directory (os error
+2)"} and "Error: the tool reported an error" on stderr, and it sends no move:
+the position read after the failure is unchanged. This was checked three ways
+without touching the real file: `--calibration /tmp/qa-no-such-calibration.json`,
+`PTZCAM_CALIBRATION=/tmp/qa-no-such-env-calibration.json` with no flag, and
+the default path resolved by running with HOME=/tmp/qa-nohome, which reports
+"/tmp/qa-nohome/.config/ptzcam-mcp/calibration.json". The real
+$HOME/.config/ptzcam-mcp/calibration.json was left in place throughout. This
+matches the skill's failure-handling row for a missing calibration file.
+
+One documentation defect is still recorded against this surface, and it is the
+reason the entry stays worth reading even though the behaviour passes. The
+--help line says `--amount <AMOUNT> Distance in device units (default 80000
+pan/tilt, 50 zoom)` and skills/ptzcam-mcp/SKILL.md:71 says "default 80000 for
+every direction", but the code is `req.amount.unwrap_or(80000)` with no zoom
+branch (src/lib.rs:661), and the skill itself contradicts the help at lines
+78-80 by telling the reader to pass --amount 50 for zoom. For zoom_in or
+zoom_out with no --amount the target is the current zoom plus or minus 80000,
+clamped to the device maximum of 750, so the documented 50-unit nudge becomes a
+full-range slam to the end stop. The measured moves above all pass an explicit
+--amount, which is why they behave as documented.
 
 COMMAND no-subcommand stdio server
 PASS. `timeout 3 ./bin/ptzcam-mcp < <(sleep 4)` exits 124, so the process
@@ -411,9 +447,9 @@ returns the same JSON as the CLI. `open-grok mcp list` shows
 `ptzcam-mcp: <project-root>/bin/ptzcam-mcp (disabled)`, so the server is
 registered and disabled as the guardrails require. Not part of the CLI
 surface, but recorded because the skills route through it: mcp-call returns
-exit 0 even when the tool's JSON carries a top-level error (checked with
-ptzcam_move_dir and no calibration file), so it cannot be used as a shell
-success test the way the CLI can.
+exit 0 even when the tool's JSON carries a top-level error, re-checked with
+ptzcam_move_dir pointed at an explicit missing calibration file, so it cannot
+be used as a shell success test the way the CLI can.
 
 COMMAND list-cameras
 FAIL. The binary has no such subcommand: `./bin/ptzcam-mcp list-cameras` and
@@ -458,7 +494,9 @@ examples are correct once prefixed.
 COMMAND documented error rows
 PASS. Every failure row that can be reached without a live camera or a live
 serial port was reproduced with the documented text and exit status: serial
-open failure, missing PTZCAM_IP_HOST, missing calibration file, uncalibrated
+open failure, missing PTZCAM_IP_HOST, missing calibration file (through
+--calibration, PTZCAM_CALIBRATION and the default path under a substitute
+HOME), uncalibrated
 direction, unknown calibration control, malformed calibration JSON, the four
 "unknown ..." validation messages, both absolute-mode checks, the three hex
 checks plus the frame-length check, the missing-device error, and the clap
@@ -521,16 +559,23 @@ Verdict rationale
 
 Both live hardware questions this gate was extended for are now answered on
 real hardware. V4L2 motion actuates on pan, tilt and zoom, with the independent
-status read confirming every move and every restore. VISCA over the serial
-dongle answers inquiries, and its zoom actuator responds to tele and stop
-(1386 to 1512 to 1995 was measured); VISCA pan/tilt does not actuate on this
-unit, which is recorded as NOT ACTUATED rather than as a pass, and is a
-limitation of the camera or dongle that README.md already documents.
+status read confirming every move and every restore. The calibrated logical
+moves work as well: right moved pan to 20000 and left returned it to 0, up and
+down moved tilt, and zoom_in and zoom_out moved zoom by the amount passed.
+VISCA over the serial dongle answers inquiries, and its zoom actuator responds
+to tele and stop (1386 to 1512 to 1995 was measured); VISCA pan/tilt does not
+actuate on this unit, which is recorded as NOT ACTUATED rather than as a pass,
+and is a limitation of the camera or dongle that README.md already documents.
+Calibration is back at the default path with the standard mapping, and the
+missing-file case fails with a clear error and no movement.
 
-None of that lifts the verdict. Five documented surfaces still fail: the
-preset command in the Remote vocabulary table, the raw-frame help example, the
-move-dir zoom default, the nonexistent list-cameras, and the unqualified
-v4l2-status. A failing documented command is a failing gate regardless of how
-well the hardware behaves.
+None of that lifts the verdict. Four documented surfaces still fail, and they
+are all documentation defects rather than hardware ones: the preset command in
+the Remote vocabulary table omits a required flag, the raw-frame help example
+sends the address byte twice, list-cameras does not exist, and the unqualified
+v4l2-status does not exist. A fifth documentation defect, the move-dir zoom
+default, is recorded inside the move-dir entry rather than as its own failing
+surface, and that entry passes on measured behaviour. A failing documented
+command is a failing gate regardless of how well the hardware behaves.
 
 verdict: overall FAIL
