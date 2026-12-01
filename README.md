@@ -152,9 +152,14 @@ origin. Parameterized VISCA pan/tilt commands require the VISCA cable.
 
 ## Known limitations
 
-- Parameterized VISCA pan/tilt commands need the VISCA cable; this
-  camera rejects them over the USB dongle, so V4L2 is the verified
-  movement path.
+- The reference camera's UVC pan/tilt/zoom controls are write-only registers:
+  they accept and echo any value in range without moving the lens. Use the
+  VISCA path for movement, and read position with the VISCA inquiries
+  (`ptzcam-visca-inquiry --kind pan_tilt|zoom`); `ptzcam-status` reports both
+  sources side by side as `v4l2_position` and `visca_position`.
+- Preset recall is coarse on the reference camera (a stored pan of 1500 came
+  back as 834) and preset clear is rejected with a syntax error; the version
+  inquiry draws no reply. Power, zoom and pan_tilt inquiries do answer.
 - VISCA-over-IP is implemented but not yet exercised on a live network
   camera (the reference camera is USB-only).
 

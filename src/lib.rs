@@ -259,6 +259,12 @@ pub(crate) struct CalibrateProbeRequest {
     amount: Option<i64>,
     /// Pan/tilt speed 1..=24 (default 12).
     speed: Option<i64>,
+    /// Transport that actually moves the camera: "visca" (default) or "v4l2".
+    /// Prefer VISCA; on cameras whose UVC pan/tilt/zoom controls only echo
+    /// writes, a V4L2 probe reports a round trip without moving the lens.
+    transport: Option<String>,
+    /// VISCA camera address 1..=7 (default 1).
+    address: Option<u8>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -274,6 +280,12 @@ pub(crate) struct MoveDirRequest {
     /// Calibration file path (default: $HOME/.config/ptzcam-mcp/calibration.json
     /// or the PTZCAM_CALIBRATION env var).
     calibration: Option<String>,
+    /// Transport that actually moves the camera: "visca" (default) or "v4l2".
+    /// Prefer VISCA; on cameras whose UVC pan/tilt/zoom controls only echo
+    /// writes, a V4L2 move reports success without moving the lens.
+    transport: Option<String>,
+    /// VISCA camera address 1..=7 (default 1).
+    address: Option<u8>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -294,7 +306,7 @@ pub(crate) struct ViscaRawRequest {
 #[tool_router]
 impl PtzcamServer {
     /// Overall camera state.
-    #[tool(description = "Report the PTZ camera server state: which transports are configured (V4L2 device, VISCA serial port, VISCA over IP), the current V4L2 pan/tilt/zoom position with ranges, and whether the serial port exists. Call this first to learn what is available before issuing move commands.")]
+    #[tool(description = "Report the PTZ camera server state: which transports are configured (V4L2 device, VISCA serial port, VISCA over IP), the current V4L2 pan/tilt/zoom position with ranges, the authoritative VISCA pan/tilt/zoom position read from the camera's own inquiry, and whether the serial port exists. Call this first to learn where the camera is before issuing move commands. Note that on cameras whose UVC pan/tilt/zoom controls only echo what was written, the V4L2 values are not a position source; the visca_position field is the one the camera itself reports.")]
     pub(crate) async fn ptzcam_status(&self, Parameters(_req): Parameters<EmptyRequest>) -> String {
         let mut pos = None;
         let mut ranges = None;
@@ -306,15 +318,203 @@ impl PtzcamServer {
             }
             Err(e) => v4l2_err = Some(e.to_string()),
         }
+        // The camera's own pan/tilt/zoom inquiry is the authoritative position
+        // source; it is what actually moves the lens, and it survives a
+        // reconnect. Keep the two sources separate in the payload so a caller
+        // can tell a real position from a V4L2 register that only echoes writes.
+        let visca_position = self.read_visca_position().await;
         serde_json::json!({
             "v4l2_device": self.config.v4l2_device,
             "v4l2_open_error": v4l2_err,
+            "v4l2_position": pos,
+            "v4l2_ranges": ranges,
             "position": pos,
             "ranges": ranges,
+            "visca_position": visca_position,
             "serial_port": self.config.serial_port,
             "serial_baud": self.config.serial_baud,
             "serial_port_exists": std::path::Path::new(&self.config.serial_port).exists(),
             "visca_ip": self.config.ip_host.as_ref().map(|h| format!("{h}:{}", self.config.ip_port)),
+        })
+        .to_string()
+    }
+
+    /// Read pan/tilt and zoom from the camera's VISCA inquiries. Returns a JSON
+    /// object with whichever values the camera answered, plus the raw replies.
+    async fn read_visca_position(&self) -> serde_json::Value {
+        match self.visca_position(1).await {
+            Ok(pos) => pos,
+            Err(e) => serde_json::json!({ "error": e.to_string() }),
+        }
+    }
+
+    /// Read the camera's own pan/tilt/zoom position over VISCA.
+    async fn visca_position(&self, addr: u8) -> anyhow::Result<serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        if let Ok((pan, tilt)) = self.visca_pan_tilt(addr).await {
+            out.insert("pan".into(), serde_json::json!(pan));
+            out.insert("tilt".into(), serde_json::json!(tilt));
+        }
+        if let Ok(zoom) = self.visca_zoom(addr).await {
+            out.insert("zoom".into(), serde_json::json!(zoom));
+        }
+        if out.is_empty() {
+            return Err(anyhow::anyhow!("no readable VISCA position"));
+        }
+        Ok(serde_json::Value::Object(out))
+    }
+
+    /// Read the pan/tilt pair over VISCA, for calibration math.
+    ///
+    /// The camera can answer an inquiry with a short frame while its motor is
+    /// moving (measured: `90 50 00` from a zoom inquiry mid-sweep). Retry a
+    /// short or unparsable reply instead of failing the whole operation.
+    async fn visca_pan_tilt(&self, addr: u8) -> anyhow::Result<(i16, i16)> {
+        let mut last: Option<Vec<u8>> = None;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            let data = self.visca_cmd("serial", &visca::inq_pan_tilt(addr)).await?;
+            if let Some(pt) = visca::parse_pan_tilt(&data) {
+                return Ok(pt);
+            }
+            last = Some(data);
+        }
+        Err(anyhow::anyhow!(
+            "parse pan/tilt inquiry {:02x?}",
+            last.unwrap_or_default()
+        ))
+    }
+
+    /// Read the zoom position over VISCA.
+    ///
+    /// Retries a short reply for the same reason as [`Self::visca_pan_tilt`].
+    async fn visca_zoom(&self, addr: u8) -> anyhow::Result<u32> {
+        let mut last: Option<Vec<u8>> = None;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            let data = self.visca_cmd("serial", &visca::inq_zoom(addr)).await?;
+            if let Some(z) = visca::parse_zoom20(&data) {
+                return Ok(z);
+            }
+            last = Some(data);
+        }
+        Err(anyhow::anyhow!(
+            "parse zoom inquiry {:02x?}",
+            last.unwrap_or_default()
+        ))
+    }
+
+    /// Move one V4L2-style control over VISCA: pan/tilt in the same
+    /// signed 16-bit coordinate space the inquiry reports, zoom as the 16-bit
+    /// absolute value this camera accepts.
+    async fn visca_move_control(
+        &self,
+        addr: u8,
+        control: &str,
+        pan: Option<i16>,
+        tilt: Option<i16>,
+        zoom: Option<u32>,
+        speed: u8,
+    ) -> anyhow::Result<serde_json::Value> {
+        match control {
+            "pan" | "tilt" => {
+                let (cur_pan, cur_tilt) = self.visca_pan_tilt(addr).await?;
+                let frame = visca::pan_tilt_absolute(
+                    addr,
+                    speed,
+                    speed,
+                    pan.unwrap_or(cur_pan),
+                    tilt.unwrap_or(cur_tilt),
+                );
+                let data = self.visca_cmd("serial", &frame).await?;
+                Ok(serde_json::json!({ "completion_hex": hex(&data) }))
+            }
+            "zoom" => {
+                let target = zoom.ok_or_else(|| anyhow::anyhow!("zoom target missing"))?;
+                let data = self
+                    .visca_cmd("serial", &visca::zoom_absolute(addr, target))
+                    .await?;
+                Ok(serde_json::json!({ "completion_hex": hex(&data) }))
+            }
+            other => Err(anyhow::anyhow!("unknown control '{other}'")),
+        }
+    }
+
+    /// VISCA calibration probe: move one control, report, and return.
+    async fn calibrate_probe_visca(&self, req: &CalibrateProbeRequest) -> String {
+        let addr = req.address.unwrap_or(1);
+        let speed = req.speed.unwrap_or(12).clamp(1, 24) as u8;
+        let control = req.control.as_str();
+        if !matches!(control, "pan" | "tilt" | "zoom") {
+            return err_json(&anyhow::anyhow!("unknown control '{control}'; use pan, tilt or zoom"));
+        }
+        let (start_pan, start_tilt, start_zoom) = match (
+            self.visca_pan_tilt(addr).await,
+            self.visca_zoom(addr).await,
+        ) {
+            (Ok((p, t)), Ok(z)) => (p, t, z),
+            (Err(e), _) | (_, Err(e)) => return err_json(&e),
+        };
+        let amount = req.amount.unwrap_or(if control == "zoom" { 100 } else { 200 });
+        let sign = req.direction.signum();
+        let (target_pan, target_tilt, target_zoom) = match control {
+            "pan" => (
+                start_pan.saturating_add((sign * amount).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16),
+                start_tilt,
+                start_zoom,
+            ),
+            "tilt" => (
+                start_pan,
+                start_tilt.saturating_add((sign * amount).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16),
+                start_zoom,
+            ),
+            _ => (
+                start_pan,
+                start_tilt,
+                (i64::from(start_zoom) + sign * amount).clamp(0, i64::from(u16::MAX)) as u32,
+            ),
+        };
+        let moved = self
+            .visca_move_control(
+                addr,
+                control,
+                (control == "pan").then_some(target_pan),
+                (control == "tilt").then_some(target_tilt),
+                (control == "zoom").then_some(target_zoom),
+                speed,
+            )
+            .await;
+        if let Err(e) = moved {
+            return err_json(&anyhow::anyhow!("move {control}: {e}"));
+        }
+        let moved_to = self.visca_position(addr).await.unwrap_or(serde_json::Value::Null);
+
+        // Return to the starting position.
+        let _ = self
+            .visca_move_control(
+                addr,
+                control,
+                Some(start_pan),
+                Some(start_tilt),
+                Some(start_zoom),
+                speed,
+            )
+            .await;
+        let returned_to = self.visca_position(addr).await.unwrap_or(serde_json::Value::Null);
+
+        serde_json::json!({
+            "ok": true,
+            "transport": "visca",
+            "control": control,
+            "direction": sign,
+            "start": { "pan": start_pan, "tilt": start_tilt, "zoom": start_zoom },
+            "target": { "pan": target_pan, "tilt": target_tilt, "zoom": target_zoom },
+            "moved_to": moved_to,
+            "returned_to": returned_to,
         })
         .to_string()
     }
@@ -496,17 +696,29 @@ impl PtzcamServer {
     }
 
     /// VISCA raw frame.
-    #[tool(description = "Send a raw VISCA command frame as hex (without the 0xFF terminator) and return the raw completion bytes. Use for commands the structured tools do not cover. Example: '81010604' sends pan-tilt home.")]
+    #[tool(description = "Send a raw VISCA command frame as hex and return the raw completion bytes. Accepts either form: with the address header ('81010604' sends pan-tilt home as-is) or without it ('01010604' is addressed from `address` and wrapped). The 0xFF terminator is optional. Use for commands the structured tools do not cover.")]
     pub(crate) async fn ptzcam_visca_raw(&self, Parameters(req): Parameters<ViscaRawRequest>) -> String {
-        let payload = match hex_decode(&req.frame) {
+        let mut payload = match hex_decode(&req.frame) {
             Ok(b) => b,
             Err(e) => return err_json(&e),
         };
+        // A caller may pass the terminator; it is optional and always re-added.
+        while payload.last() == Some(&0xFF) {
+            payload.pop();
+        }
         if payload.is_empty() || payload.len() > 16 {
             return err_json(&anyhow::anyhow!("frame must be 1..=16 bytes of hex"));
         }
-        let addr = req.address.unwrap_or(1);
-        let frame = visca::frame(addr, &payload);
+        // A frame that already starts with a camera address byte (0x8x) is sent
+        // verbatim; otherwise it is a payload and gets the address header.
+        let frame = if payload[0] & 0xF0 == 0x80 && payload.len() > 1 {
+            let mut f = payload;
+            f.push(0xFF);
+            f
+        } else {
+            let addr = req.address.unwrap_or(1);
+            visca::frame(addr, &payload)
+        };
         match self.visca_cmd(req.transport.as_deref().unwrap_or("serial"), &frame).await {
             Ok(data) => serde_json::json!({ "ok": true, "tx_hex": hex(&frame), "completion_hex": hex(&data) }).to_string(),
             Err(e) => err_json(&e),
@@ -519,21 +731,21 @@ impl PtzcamServer {
         let addr = req.address.unwrap_or(1);
         let ps = req.pan_speed.unwrap_or(12).clamp(1, 24);
         let ts = req.tilt_speed.unwrap_or(12).clamp(1, 24);
-        let dir = match req.direction.as_str() {
-            "stop" => visca::DIR_STOP,
-            "up" => visca::DIR_UP,
-            "down" => visca::DIR_DOWN,
-            "left" => visca::DIR_LEFT,
-            "right" => visca::DIR_RIGHT,
-            "upleft" => visca::DIR_UP | visca::DIR_LEFT,
-            "upright" => visca::DIR_UP | visca::DIR_RIGHT,
-            "downleft" => visca::DIR_DOWN | visca::DIR_LEFT,
-            "downright" => visca::DIR_DOWN | visca::DIR_RIGHT,
+        let (pan_dir, tilt_dir) = match req.direction.as_str() {
+            "stop" => (visca::DIR_STOP, visca::DIR_STOP),
+            "up" => (visca::DIR_STOP, visca::DIR_UP),
+            "down" => (visca::DIR_STOP, visca::DIR_DOWN),
+            "left" => (visca::DIR_LEFT, visca::DIR_STOP),
+            "right" => (visca::DIR_RIGHT, visca::DIR_STOP),
+            "upleft" => (visca::DIR_LEFT, visca::DIR_UP),
+            "upright" => (visca::DIR_RIGHT, visca::DIR_UP),
+            "downleft" => (visca::DIR_LEFT, visca::DIR_DOWN),
+            "downright" => (visca::DIR_RIGHT, visca::DIR_DOWN),
             other => return err_json(&anyhow::anyhow!("unknown direction '{other}'; use up, down, left, right, diagonals, or stop")),
         };
         let transport = req.transport.as_deref().unwrap_or("serial");
-        let start = visca::pan_tilt_drive(addr, ps, ts, dir);
-        let stop = visca::pan_tilt_drive(addr, 0, 0, visca::DIR_STOP);
+        let start = visca::pan_tilt_drive(addr, ps, ts, pan_dir, tilt_dir);
+        let stop = visca::pan_tilt_drive(addr, 0, 0, visca::DIR_STOP, visca::DIR_STOP);
         if let Err(e) = self.visca_cmd(transport, &start).await {
             return err_json(&e);
         }
@@ -586,8 +798,11 @@ impl PtzcamServer {
     }
 
     /// Calibration probe: move one control and return to origin.
-    #[tool(description = "Calibration helper: move ONE control by `direction` * `amount`, wait for the motors to settle, report the position, then return to the starting position. Use this while the user watches the camera: for each of pan/tilt/zoom in both directions, run the probe and ask the user which physical way the camera moved. Record the answers in the calibration file (see the ptzcam-calibrate skill), then use ptzcam-move-dir for logical directions.")]
+    #[tool(description = "Calibration helper: move ONE control by `direction` * `amount`, wait for the motors to settle, report the position, then return to the starting position. Use this while the user watches the camera: for each of pan/tilt/zoom in both directions, run the probe and ask the user which physical way the camera moved. Record the answers in the calibration file (see the ptzcam-calibrate skill), then use ptzcam-move-dir for logical directions. transport 'visca' (default) moves through the camera's VISCA port and reads the position back with the camera's own inquiry; 'v4l2' uses the UVC controls, which on some cameras only echo writes.")]
     pub(crate) async fn ptzcam_calibrate_probe(&self, Parameters(req): Parameters<CalibrateProbeRequest>) -> String {
+        if req.transport.as_deref().unwrap_or("visca") == "visca" {
+            return self.calibrate_probe_visca(&req).await;
+        }
         let mut b = match self.v4l2() {
             Ok(b) => b,
             Err(e) => return err_json(&e),
@@ -639,8 +854,11 @@ impl PtzcamServer {
     }
 
     /// Logical-direction move using the calibration file.
-    #[tool(description = "Move the camera in a logical direction using the calibration file: up, down, left, right, zoom_in, zoom_out, or diagonals. Maps the direction through the calibration to the correct V4L2 control and sign, so 'up' moves up even on cameras with swapped or inverted axes. If the direction is not calibrated, run the ptzcam-calibrate procedure first.")]
+    #[tool(description = "Move the camera in a logical direction using the calibration file: up, down, left, right, zoom_in, zoom_out, or diagonals. Maps the direction through the calibration to the correct control and sign, so 'up' moves up even on cameras with swapped or inverted axes. If the direction is not calibrated, run the ptzcam-calibrate procedure first. transport 'visca' (default) computes from the camera's own VISCA position and moves over VISCA; 'v4l2' uses the UVC controls, which on some cameras only echo writes without moving the lens.")]
     pub(crate) async fn ptzcam_move_dir(&self, Parameters(req): Parameters<MoveDirRequest>) -> String {
+        if req.transport.as_deref().unwrap_or("visca") == "visca" {
+            return self.move_dir_visca(&req).await;
+        }
         let cal_path = req
             .calibration
             .as_ref()
@@ -679,6 +897,121 @@ impl PtzcamServer {
             Ok(pos) => serde_json::json!({ "ok": true, "direction": req.direction, "target": target, "position": pos }).to_string(),
             Err(e) => err_json(&anyhow::anyhow!("read position after move: {e}")),
         }
+    }
+
+    /// Logical-direction move over VISCA.
+    ///
+    /// The calibration maps each logical direction to a control and a sign.
+    /// VISCA reports pan/tilt as signed 16-bit values and zoom as an unsigned
+    /// value, so the same mapping applies; the difference from the V4L2 path is
+    /// that the move is computed from, and read back with, the camera's own
+    /// inquiry rather than a UVC register that may only echo writes.
+    async fn move_dir_visca(&self, req: &MoveDirRequest) -> String {
+        let cal_path = req
+            .calibration
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.config.calibration_path.clone());
+        let cal = match calibration::Calibration::load(&cal_path) {
+            Ok(c) => c,
+            Err(e) => return err_json(&e),
+        };
+        let addr = req.address.unwrap_or(1);
+        let (cur_pan, cur_tilt, cur_zoom) = match (
+            self.visca_pan_tilt(addr).await,
+            self.visca_zoom(addr).await,
+        ) {
+            (Ok((p, t)), Ok(z)) => (p, t, z),
+            (Err(e), _) | (_, Err(e)) => return err_json(&anyhow::anyhow!("read position: {e}")),
+        };
+        let amount = req.amount.unwrap_or(80000);
+        let cur = v4l2::PanTiltZoom {
+            pan: i64::from(cur_pan),
+            tilt: i64::from(cur_tilt),
+            zoom: i64::from(cur_zoom),
+        };
+        // The amount is expressed in V4L2 device units, the scale both
+        // transports share. Convert it to the camera's VISCA units before
+        // computing the target, or 80000 units saturates the 16-bit field.
+        let axis = if req.direction.contains("zoom") {
+            "zoom"
+        } else if req.direction.contains("up") || req.direction.contains("down") {
+            "tilt"
+        } else {
+            "pan"
+        };
+        let amount = if axis == "zoom" && req.amount.is_none() { 50 } else { amount };
+        let visca_amount = visca::v4l2_to_visca_amount(axis, amount);
+        let target = match cal.target(&req.direction, visca_amount, cur) {
+            Ok(t) => t,
+            Err(e) => return err_json(&e),
+        };
+        // VISCA pan/tilt is a 16-bit field and this camera's travel is about
+        // +-2127; the V4L2 scale (default 80000) would overflow it. Send the
+        // delta as a relative move instead, clamped to the measured travel, so
+        // a logical move means the same distance on both transports.
+        let clamp_pan = |v: i64| v.clamp(i64::from(visca::PAN_MIN), i64::from(visca::PAN_MAX));
+        let clamp_tilt = |v: i64| v.clamp(i64::from(visca::TILT_MIN), i64::from(visca::TILT_MAX));
+        let speed = req.speed.unwrap_or(12).clamp(1, 24) as u8;
+        let direction = req.direction.as_str();
+        let result = if direction.contains("zoom") {
+            let z = target.zoom.clamp(i64::from(visca::ZOOM_WIDE), i64::from(visca::ZOOM_TELE));
+            self.visca_move_control(addr, "zoom", None, None, Some(z as u32), speed)
+                .await
+                .map(|_| (clamp_pan(target.pan), clamp_tilt(target.tilt), z))
+        } else {
+            let d_pan = clamp_pan(target.pan) - i64::from(cur_pan);
+            let d_tilt = clamp_tilt(target.tilt) - i64::from(cur_tilt);
+            let (d_pan, d_tilt) = (d_pan as i16, d_tilt as i16);
+            let frame = visca::pan_tilt_relative(addr, speed, speed, d_pan, d_tilt);
+            self.visca_cmd("serial", &frame).await.map(|_data| {
+                (
+                    clamp_pan(target.pan),
+                    clamp_tilt(target.tilt),
+                    i64::from(cur_zoom),
+                )
+            })
+        };
+        let (wanted_pan, _wanted_tilt, wanted_zoom) = match result {
+            Ok(v) => v,
+            Err(e) => return err_json(&anyhow::anyhow!("move: {e}")),
+        };
+        // A sweep starts a moment after the command completes, so a single read
+        // can show the old value while the lens is moving. Poll until the moved
+        // axis holds the same value for three samples in a row, and report the
+        // last reading actually observed.
+        let key = if direction.contains("zoom") { "zoom" } else { "pan" };
+        let wanted = if key == "zoom" { wanted_zoom } else { wanted_pan };
+        let mut pos = self.visca_position(addr).await.unwrap_or(serde_json::Value::Null);
+        let mut stable = 0u8;
+        let mut last = pos.get(key).and_then(|v| v.as_i64());
+        for _ in 0..20 {
+            if last == Some(wanted) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let next = self.visca_position(addr).await.unwrap_or(serde_json::Value::Null);
+            let next_val = next.get(key).and_then(|v| v.as_i64());
+            pos = next;
+            if next_val == last {
+                stable += 1;
+                if stable >= 3 {
+                    break;
+                }
+            } else {
+                stable = 0;
+            }
+            last = next_val;
+        }
+        serde_json::json!({
+            "ok": true,
+            "transport": "visca",
+            "direction": req.direction,
+            "amount": amount,
+            "target": { "pan": target.pan, "tilt": target.tilt, "zoom": target.zoom },
+            "position": pos,
+        })
+        .to_string()
     }
 }
 

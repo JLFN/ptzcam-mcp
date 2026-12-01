@@ -16,7 +16,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::visca::{self, ResponseKind};
 
-const RESPONSE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long to wait for the camera's reply to a command or inquiry.
+///
+/// An ACK arrives within milliseconds, but a position move does not complete
+/// until the lens arrives: on the reference camera an absolute sweep from home
+/// to pan +2127 took 4.3..8.3 s before the completion frame arrived (measured
+/// with a held-open port). A 1500 ms budget reported "no VISCA completion
+/// received" for moves that had in fact succeeded, so the budget has to cover
+/// a full-travel move.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(12);
 /// Drain window after a completion, to swallow duplicate completion frames.
 const DRAIN_WINDOW: Duration = Duration::from_millis(80);
 
@@ -275,10 +283,13 @@ mod tests {
     #[tokio::test]
     async fn read_reply_times_out_without_reply() {
         let (_a, mut b) = tokio::io::duplex(64);
-        // never write anything; read_reply must time out quickly
+        // Never write anything. The read must give up at the reply budget
+        // rather than hang; pause time so the test does not wait it out.
+        tokio::time::pause();
         let start = tokio::time::Instant::now();
         let err = read_reply(&mut b).await.unwrap_err();
         assert!(err.to_string().contains("no VISCA reply"));
-        assert!(start.elapsed() < RESPONSE_TIMEOUT + Duration::from_millis(500));
+        assert!(start.elapsed() >= RESPONSE_TIMEOUT);
+        assert!(start.elapsed() < RESPONSE_TIMEOUT + Duration::from_secs(1));
     }
 }

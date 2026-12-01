@@ -202,12 +202,18 @@ pub enum CliCommand {
         /// Direction: 1 (increase the value) or -1 (decrease it)
         #[arg(long, allow_hyphen_values = true)]
         direction: i64,
-        /// Distance in device units (default 100000 pan/tilt, 100 zoom)
+        /// Distance in device units (default 200 pan/tilt, 100 zoom)
         #[arg(long)]
         amount: Option<i64>,
         /// Pan/tilt speed 1..=24 (default 12)
         #[arg(long)]
         speed: Option<i64>,
+        /// Transport: "visca" (default) or "v4l2"
+        #[arg(long)]
+        transport: Option<String>,
+        /// VISCA camera address 1..=7 (default 1)
+        #[arg(long)]
+        address: Option<u8>,
     },
 
     /// Move in a logical direction through the calibration file
@@ -224,6 +230,12 @@ pub enum CliCommand {
         /// Calibration file path (default $HOME/.config/ptzcam-mcp/calibration.json)
         #[arg(long)]
         calibration: Option<String>,
+        /// Transport: "visca" (default) or "v4l2"
+        #[arg(long)]
+        transport: Option<String>,
+        /// VISCA camera address 1..=7 (default 1)
+        #[arg(long)]
+        address: Option<u8>,
     },
 }
 
@@ -376,6 +388,8 @@ pub async fn run(command: CliCommand) -> anyhow::Result<()> {
             direction,
             amount,
             speed,
+            transport,
+            address,
         } => {
             server
                 .ptzcam_calibrate_probe(Parameters(CalibrateProbeRequest {
@@ -383,6 +397,8 @@ pub async fn run(command: CliCommand) -> anyhow::Result<()> {
                     direction,
                     amount,
                     speed,
+                    transport,
+                    address,
                 }))
                 .await
         }
@@ -391,6 +407,8 @@ pub async fn run(command: CliCommand) -> anyhow::Result<()> {
             amount,
             speed,
             calibration,
+            transport,
+            address,
         } => {
             server
                 .ptzcam_move_dir(Parameters(MoveDirRequest {
@@ -398,6 +416,8 @@ pub async fn run(command: CliCommand) -> anyhow::Result<()> {
                     amount,
                     speed,
                     calibration,
+                    transport,
+                    address,
                 }))
                 .await
         }

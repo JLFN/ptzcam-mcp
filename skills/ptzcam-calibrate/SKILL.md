@@ -1,65 +1,97 @@
 ---
 name: ptzcam-calibrate
 description: >
-  Calibrate a PTZ camera's axis mapping so logical directions (up, down,
-  left, right, zoom in/out) map to the correct controls and signs. Use when
-  a camera moves the wrong way — for example "up" pans, or left/right are
-  swapped — and when setting up a new camera for the first time.
-argument-hint: "run the guided calibration procedure"
+  Determine and record which control and sign produce each logical direction
+  (up, down, left, right, zoom_in, zoom_out) on a PTZ camera, in the
+  calibration file that ptzcam-move-dir uses. Use when a camera moves the
+  wrong way, when an axis is swapped or inverted, or when setting up a camera
+  for the first time.
+argument-hint: "[--control pan|tilt|zoom] [--direction 1|-1]"
 when-to-use: calibrate camera, camera axis wrong, up pans, directions swapped, inverted axis, camera calibration, ptzcam-calibrate, ptzcam_calibrate_probe, ptzcam_move_dir, ptzcam-mcp ptzcam-calibrate-probe
 user-invocable: true
 ---
 
-# ptzcam-calibrate — axis calibration for PTZ cameras
+# ptzcam-calibrate
 
-Cheap PTZ cameras do not always honor the standard V4L2 axis convention
-(pan + = right, tilt + = up): axes can be swapped or signs inverted, so a
-"tilt up" command can pan the camera. This procedure determines the real
-mapping by probing each control and asking the user to confirm the physical
-movement, then records it in a calibration file that `ptzcam-move-dir`
-uses.
+`bin/ptzcam-mcp ptzcam-calibrate-probe` moves one control, reports the
+position, and returns to origin. Compare what moved with what was commanded to
+learn the axis mapping, then write it to the calibration file that
+`ptzcam-move-dir` reads.
+
+Probe over VISCA by default: it is the transport that actually moves the
+reference camera and it reads the position back from the camera's own inquiry.
+`--transport v4l2` exists for cameras whose UVC controls do move the lens.
 
 ## Prerequisites
 
-- The camera is reachable: `ptzcam-mcp ptzcam-status` reports the V4L2
-  device open, or the MCP tool `ptzcam-status` does when the server is
-  loaded. No MCP client is needed for the CLI route.
-- The user can see the camera and will watch it during the probes.
-- The camera should start near center (run `ptzcam-mcp ptzcam-v4l2-move
-  --pan 0 --tilt 0 --zoom 5`, or the `ptzcam-v4l2-move` tool, first if
-  needed).
+```bash
+bin/ptzcam-mcp ptzcam-status
+```
 
-## Running the probes: native CLI first
+Require exit 0 and a `visca_position` object. If `visca_position` carries an
+`error` key, fix the serial link first. The operator must be watching the
+camera, or a captured frame must be compared before and after, because the
+answer is physical direction.
 
-The ptzcam-mcp binary has one subcommand per tool, so the probe runs
-directly from the shell with no MCP client and no server in a session:
+## Probe every control
 
-    ptzcam-mcp ptzcam-calibrate-probe --control pan  --direction 1
-    ptzcam-mcp ptzcam-calibrate-probe --control pan  --direction -1
-    ptzcam-mcp ptzcam-calibrate-probe --control tilt --direction 1
-    ptzcam-mcp ptzcam-calibrate-probe --control tilt --direction -1
-    ptzcam-mcp ptzcam-calibrate-probe --control zoom --direction 1
-    ptzcam-mcp ptzcam-calibrate-probe --control zoom --direction -1
+```bash
+bin/ptzcam-mcp ptzcam-calibrate-probe --control pan  --direction 1  --amount 100
+bin/ptzcam-mcp ptzcam-calibrate-probe --control pan  --direction -1 --amount 100
+bin/ptzcam-mcp ptzcam-calibrate-probe --control tilt --direction 1  --amount 100
+bin/ptzcam-mcp ptzcam-calibrate-probe --control tilt --direction -1 --amount 100
+bin/ptzcam-mcp ptzcam-calibrate-probe --control zoom --direction 1  --amount 50
+bin/ptzcam-mcp ptzcam-calibrate-probe --control zoom --direction -1 --amount 50
+```
 
-Each call prints the same JSON the tool returns. Add `--amount N` to make
-a move larger or smaller, and `--speed 1..=24` to change the pan/tilt
-speed. Run bin/ptzcam-mcp from the repository, or the installed copy
-under a different name.
+`--direction -1` needs `allow_hyphen_values`, which the CLI sets; pass it
+exactly as written. `--amount` is in V4L2 device units and is scaled to the
+camera's own units over VISCA. Increase it if the movement is hard to see.
+Add `--speed 1..=24` to change the pan/tilt speed.
 
-`mcp-call` is the fallback when the binary is not on the machine:
+Each call prints `start`, `target`, `moved_to` and `returned_to`, and always
+returns to origin, so the camera stays put between probes.
 
-    mcp-call ptzcam-mcp ptzcam_calibrate_probe '{"control":"pan","direction":1}'
+When the binary is unavailable, call the same tool through `mcp-call`:
 
-Verify a calibration with the CLI too:
+```bash
+mcp-call ptzcam-mcp ptzcam_calibrate_probe '{"control":"pan","direction":1}'
+```
 
-    ptzcam-mcp ptzcam-move-dir --direction up
-    ptzcam-mcp ptzcam-move-dir --direction left
-    ptzcam-mcp ptzcam-move-dir --direction zoom_in
+## Procedure
+
+1. Run `bin/ptzcam-mcp ptzcam-status` and require `visca_position` without an
+   `error` key.
+2. Run one probe from the block above.
+3. Compare `moved_to` with `start` and require the probed axis to differ; a
+   probe that reports no change means the move did not reach the lens. Switch
+   to `--transport v4l2` only if the camera has no working VISCA path.
+4. Ask the operator which physical way the camera moved, or compare frames
+   captured before and after with ffmpeg.
+5. Record the control and the sign that produced each physical direction.
+6. Repeat for all six probes.
+7. Write the calibration file in the format below.
+8. Verify each direction with `ptzcam-move-dir` and require the camera to move
+   the expected way.
+
+## Reading a probe result
+
+| Probe | Reported axis moves | Physical result means |
+| --- | --- | --- |
+| `--control pan --direction 1` | `moved_to.pan` above `start.pan` | pan + goes that way |
+| `--control pan --direction -1` | `moved_to.pan` below `start.pan` | pan - goes that way |
+| `--control tilt --direction 1` | `moved_to.tilt` above `start.tilt` | tilt + goes that way |
+| `--control tilt --direction -1` | `moved_to.tilt` below `start.tilt` | tilt - goes that way |
+| `--control zoom --direction 1` | `moved_to.zoom` above `start.zoom` | zoom + zooms in or out |
+| `--control zoom --direction -1` | `moved_to.zoom` below `start.zoom` | zoom - the other way |
+
+The probe reports what the camera did, not what the command asked for. Trust
+`moved_to`, and read the position again if `moved_to` looks mid-travel.
 
 ## Calibration file
 
-Path: `~/.config/ptzcam-mcp/calibration.json` (override with
-`PTZCAM_CALIBRATION`). Format:
+Path: `~/.config/ptzcam-mcp/calibration.json`, overridable with
+`PTZCAM_CALIBRATION` or `--calibration`.
 
 ```json
 {
@@ -72,63 +104,48 @@ Path: `~/.config/ptzcam-mcp/calibration.json` (override with
 }
 ```
 
-`control` is pan, tilt or zoom; `sign` is +1 or -1. The entries describe
-which control value change produces each physical direction.
+`control` is `pan`, `tilt` or `zoom`; `sign` is `1` or `-1`. One entry per
+logical direction: the control and sign whose increase moves that way.
 
-## Procedure
+## Verify
 
-For each probe below:
+```bash
+bin/ptzcam-mcp ptzcam-move-dir --direction up    --amount 2000
+bin/ptzcam-mcp ptzcam-move-dir --direction down  --amount 2000
+bin/ptzcam-mcp ptzcam-move-dir --direction left  --amount 2000
+bin/ptzcam-mcp ptzcam-move-dir --direction right --amount 2000
+bin/ptzcam-mcp ptzcam-move-dir --direction zoom_in  --amount 200
+bin/ptzcam-mcp ptzcam-move-dir --direction zoom_out --amount 200
+```
 
-1. Run `ptzcam-mcp ptzcam-calibrate-probe --control <control> --direction
-   <1|-1>` (or call `ptzcam-calibrate-probe` over MCP), with a visible
-   amount (pan/tilt 100000, zoom 100 is a good default; increase if the
-   move is hard to see).
-2. Ask the user: which physical way did the camera move? (up / down /
-   left / right, or in / out for zoom).
-3. Record the answer: the control and the sign that produced that
-   direction. The probe always returns to its starting position, so the
-   camera stays put between probes.
+Require exit 0 and a `position` object whose moved axis changed in the
+expected direction. A missing or uncalibrated direction returns a top-level
+`error`.
 
-Probe all six:
+## Failure handling
 
-| Probe | ptzcam-calibrate-probe call | Typical physical result |
+| Output | Meaning | Next action |
 | --- | --- | --- |
-| pan + | control pan, direction 1 | right |
-| pan - | control pan, direction -1 | left |
-| tilt + | control tilt, direction 1 | up |
-| tilt - | control tilt, direction -1 | down |
-| zoom + | control zoom, direction 1 | zoom in |
-| zoom - | control zoom, direction -1 | zoom out |
-
-Then write the calibration file: for each logical direction, use the
-control and sign that produced it. For example, if tilt + moved the camera
-left, then `"left": { "control": "tilt", "sign": 1 }`.
-
-Verify: call `ptzcam-move-dir` with direction `up`, then `down`, `left`,
-`right`, `zoom_in`, `zoom_out` (or `ptzcam-mcp ptzcam-move-dir --direction
-<dir>` from the shell), and ask the user to confirm each moves the
-expected way. If any is still wrong, fix the entry and re-verify.
+| `read calibration <path>: No such file or directory` | no file at the default or `--calibration` path | write the file in the format above |
+| `direction '<name>' is not calibrated; run the ptzcam-calibrate procedure` | the file lacks that entry | add the entry |
+| `calibration for '<direction>' has unknown control '<name>'` | an entry names a control outside pan, tilt, zoom | fix the entry |
+| `expected ident at line N column M` | the file is not valid JSON | rewrite it as the object above |
+| `open serial port <path>` | no access to the VISCA port | confirm `id -nG` lists `dialout`, re-login after adding the group |
+| `no VISCA reply within timeout` | wrong port or baud, camera asleep | retry once, then check power and `PTZCAM_SERIAL_BAUD` |
+| probe reports `moved_to` equal to `start`, or the pan probe moves nothing | the move did not reach the lens | the reference camera only pans over VISCA: drop `--transport v4l2` and rerun. On a camera whose V4L2 pan never moves the image, calibrating pan over VISCA is the only correct route |
+| probe exits 0 but the reported `zoom` looks mid-travel | the zoom inquiry raced the motor | read `bin/ptzcam-mcp ptzcam-visca-inquiry --kind zoom` again; a repeated value is settled |
 
 ## Rules
 
-- Always ask the user what they saw — never guess the mapping.
-- The probe returns to origin automatically; if a probe is interrupted,
-  re-center with `ptzcam-v4l2-move` (pan=0, tilt=0) before continuing.
-- Keep moves small and visible; all movement is physical.
-- After writing the file, verify with `ptzcam-move-dir`, not by reading
-  the file back.
+- Ask the operator, or compare frames. Never infer the mapping from the
+  command alone; a wrong mapping makes every later move wrong.
+- Trust `moved_to` over `target`; the camera reports the measured position.
+- Keep `--amount` small enough that the movement is visible and reversible.
+- Re-probe after any change to the camera's mounting or orientation.
+- After writing the file, verify with `ptzcam-move-dir`, not by reading the
+  file back.
 
-## Worked example (swapped camera)
+## Routing
 
-The user says "up" pans the camera.
-
-1. `ptzcam-mcp ptzcam-calibrate-probe --control tilt --direction 1` ->
-   user says it moved left.
-2. `ptzcam-mcp ptzcam-calibrate-probe --control pan --direction -1` ->
-   user says it moved up.
-3. Continue for the rest, then write:
-   `{ "up": {"control":"pan","sign":-1}, "down": {"control":"pan","sign":1},
-      "left": {"control":"tilt","sign":1}, "right": {"control":"tilt","sign":-1},
-      "zoom_in": {"control":"zoom","sign":1}, "zoom_out": {"control":"zoom","sign":-1} }`
-4. Verify with `ptzcam-mcp ptzcam-move-dir --direction up`, then left and
-   zoom_in.
+- Moving, zooming, focusing, presets, position read-out: the ptzcam-mcp skill.
+- One-shot MCP calls without a native CLI: the mcp-call skill.

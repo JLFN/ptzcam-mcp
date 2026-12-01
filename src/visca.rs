@@ -100,6 +100,30 @@ pub fn be16(v: i16) -> [u8; 2] {
     [(v >> 8) as u8, (v & 0xFF) as u8]
 }
 
+/// Pack a 16-bit pan/tilt value as the four nibble bytes Sony's VISCA
+/// pan/tilt commands use (`0wwww` -> `0w ww ww`). Measured on the reference
+/// camera: it rejects the shorter two-byte form with VISCA error 0x02 and
+/// answers the pan-tilt inquiry in this same four-nibble layout.
+pub fn nibbles16(v: i16) -> [u8; 4] {
+    let u = v as u16;
+    [
+        ((u >> 12) & 0x0F) as u8,
+        ((u >> 8) & 0x0F) as u8,
+        ((u >> 4) & 0x0F) as u8,
+        (u & 0x0F) as u8,
+    ]
+}
+
+/// Unpack four nibble bytes of a pan/tilt value to a signed 16-bit number,
+/// two's complement. Mirrors [`nibbles16`].
+pub fn from_nibbles16(b: &[u8]) -> i16 {
+    let u = (u16::from(b[0]) << 12)
+        | (u16::from(b[1]) << 8)
+        | (u16::from(b[2]) << 4)
+        | u16::from(b[3]);
+    u as i16
+}
+
 /// 20-bit zoom payload (VISCA zoom absolute: five hex nibbles packed as
 /// b0 = bits 19..16, b1 = bits 15..8, b2 = bits 7..4, b3 = bits 3..0).
 pub fn zoom20(v: u32) -> [u8; 4] {
@@ -126,24 +150,39 @@ pub fn zoom_speed(device: u8, speed: u8) -> Vec<u8> {
     frame(device, &[0x01, 0x04, 0x07, speed])
 }
 
-/// CAM_Zoom Absolute: 0x01 0x04 0x47 0x00 + 20-bit zoom position.
+/// CAM_Zoom Absolute: 0x01 0x04 0x47 + 16-bit zoom position as four nibbles.
+///
+/// The reference camera rejects the five-nibble form that carries an extra
+/// leading `0x00` (it answers `90 60 02`, syntax error) and accepts the
+/// four-nibble form: `81 01 04 47 00 69 ff` moved it to zoom 0x0069, and
+/// `81 01 04 47 02 00 ff` to 0x0200 (both read back with the zoom inquiry).
+/// Four nibbles cover the 16-bit range this camera reports.
 pub fn zoom_absolute(device: u8, zoom: u32) -> Vec<u8> {
-    let z = zoom20(zoom);
-    frame(device, &[0x01, 0x04, 0x47, 0x00, z[0], z[1], z[2], z[3]])
+    let z = nibbles16(zoom as i16);
+    frame(device, &[0x01, 0x04, 0x47, z[0], z[1], z[2], z[3]])
 }
 
 /// Pan-tilt Absolute: 0x01 0x06 0x02 + pan speed + tilt speed + pan(16b) + tilt(16b).
 /// Speeds are 1..=24, 0 is treated as "don't care" by some cameras.
+///
+/// Standard VISCA packs each axis as four nibble bytes, most significant
+/// nibble first (Sony VISCA command list, Pan-tilt Absolute Position:
+/// `8x 01 06 02 pp tt 0p 0p 0p 0p 0t 0t 0t 0t FF`; the same layout appears in
+/// grafton-visca's golden frame `src/command/pan_tilt.rs`,
+/// `test_pan_tilt_absolute_position_golden_frame`). The two-byte-per-axis
+/// short form is answered with `90 60 02` (syntax error) by the reference
+/// camera in this repository, so the nibble form is the one we emit.
 pub fn pan_tilt_absolute(device: u8, pan_speed: u8, tilt_speed: u8, pan: i16, tilt: i16) -> Vec<u8> {
-    let p = be16(pan);
-    let t = be16(tilt);
-    frame(
-        device,
-        &[0x01, 0x06, 0x02, pan_speed, tilt_speed, p[0], p[1], t[0], t[1]],
-    )
+    let p = nibbles16(pan);
+    let t = nibbles16(tilt);
+    let mut payload = vec![0x01, 0x06, 0x02, pan_speed, tilt_speed];
+    payload.extend_from_slice(&p);
+    payload.extend_from_slice(&t);
+    frame(device, &payload)
 }
 
 /// Pan-tilt Relative: 0x01 0x06 0x03 + speeds + pan offset(16b) + tilt offset(16b).
+/// Same four-nibble-per-axis packing as [`pan_tilt_absolute`].
 pub fn pan_tilt_relative(
     device: u8,
     pan_speed: u8,
@@ -151,12 +190,12 @@ pub fn pan_tilt_relative(
     pan_delta: i16,
     tilt_delta: i16,
 ) -> Vec<u8> {
-    let p = be16(pan_delta);
-    let t = be16(tilt_delta);
-    frame(
-        device,
-        &[0x01, 0x06, 0x03, pan_speed, tilt_speed, p[0], p[1], t[0], t[1]],
-    )
+    let p = nibbles16(pan_delta);
+    let t = nibbles16(tilt_delta);
+    let mut payload = vec![0x01, 0x06, 0x03, pan_speed, tilt_speed];
+    payload.extend_from_slice(&p);
+    payload.extend_from_slice(&t);
+    frame(device, &payload)
 }
 
 /// Pan-tilt Home: 0x01 0x06 0x04.
@@ -170,22 +209,63 @@ pub fn pan_tilt_reset(device: u8) -> Vec<u8> {
 }
 
 /// Pan-tilt Drive (continuous): 0x01 0x06 0x01 + pan speed + tilt speed +
-/// direction byte. Direction bits: bit0 tilt up, bit1 tilt down, bit2 pan
-/// left, bit3 pan right; 0x00 stops. The camera keeps moving until a stop
-/// (or another drive) is sent, exactly like the remote's arrow buttons.
-pub fn pan_tilt_drive(device: u8, pan_speed: u8, tilt_speed: u8, direction: u8) -> Vec<u8> {
+/// pan direction byte + tilt direction byte. The two direction bytes are
+/// separate: pan 0x01 left / 0x02 right / 0x03 stop, tilt 0x01 up / 0x02 down
+/// / 0x03 stop (Sony VISCA command list, Pan-tilt Drive:
+/// `8x 01 06 01 VV WW pp tt FF`; PTZOptics documents the same layout as
+/// `8x 01 06 01 VV WW 03 01 FF` for Up and `8x 01 06 01 VV WW 03 02 FF` for
+/// Down). The single-combined-bitmask byte this crate used before is answered
+/// with `90 60 02` (syntax error) by the reference camera.
+pub fn pan_tilt_drive(device: u8, pan_speed: u8, tilt_speed: u8, pan_dir: u8, tilt_dir: u8) -> Vec<u8> {
     frame(
         device,
-        &[0x01, 0x06, 0x01, pan_speed, tilt_speed, direction],
+        &[0x01, 0x06, 0x01, pan_speed, tilt_speed, pan_dir, tilt_dir],
     )
 }
 
-/// Direction nibble helpers for `pan_tilt_drive`.
-pub const DIR_STOP: u8 = 0x00;
+/// Direction byte values for `pan_tilt_drive`.
+pub const DIR_STOP: u8 = 0x03;
 pub const DIR_UP: u8 = 0x01;
 pub const DIR_DOWN: u8 = 0x02;
-pub const DIR_LEFT: u8 = 0x04;
-pub const DIR_RIGHT: u8 = 0x08;
+pub const DIR_LEFT: u8 = 0x01;
+pub const DIR_RIGHT: u8 = 0x02;
+
+/// Pan travel limit measured on the reference camera: an absolute command
+/// stops at +-2127, and the inquiry reports the same value.
+pub const PAN_MIN: i16 = -2127;
+pub const PAN_MAX: i16 = 2127;
+/// Tilt travel limit measured on the reference camera (+404 up, -358 down).
+pub const TILT_MIN: i16 = -358;
+pub const TILT_MAX: i16 = 404;
+/// Zoom positions measured on the reference camera: wide (optical minimum)
+/// settles at 105 and full tele at 200070, both read from the zoom inquiry.
+/// The inquiry is 20-bit, so the top of its range is 0xFFFFF.
+pub const ZOOM_MAX: u16 = 0xFFFF;
+pub const ZOOM_WIDE: u32 = 105;
+pub const ZOOM_TELE: u32 = 200_070;
+
+/// Travel spans of the V4L2 pan/tilt controls on the reference camera, used to
+/// convert a distance expressed in V4L2 device units into the camera's own
+/// VISCA units, so one `--amount` means the same fraction of travel on either
+/// transport.
+pub const V4L2_PAN_SPAN: i64 = 1_224_000;
+pub const V4L2_TILT_SPAN: i64 = 648_000;
+
+/// Convert a V4L2-unit distance on `axis` (pan, tilt or zoom) into VISCA
+/// units, with a floor of one unit so a small request still moves.
+pub fn v4l2_to_visca_amount(axis: &str, amount: i64) -> i64 {
+    let (span_visca, span_v4l2) = match axis {
+        "tilt" => (i64::from(TILT_MAX) - i64::from(TILT_MIN), V4L2_TILT_SPAN),
+        "zoom" => (
+            i64::from(ZOOM_TELE) - i64::from(ZOOM_WIDE),
+            // The V4L2 zoom control reports 5..750 for the same optical range.
+            745,
+        ),
+        _ => (i64::from(PAN_MAX) - i64::from(PAN_MIN), V4L2_PAN_SPAN),
+    };
+    let scaled = amount.saturating_mul(span_visca) / span_v4l2;
+    scaled.max(1) * amount.signum().max(1)
+}
 
 /// Focus Far / Near / Stop (variable-speed focus): 0x01 0x04 0x08 <mode>.
 pub fn focus_far_near(device: u8, mode: u8) -> Vec<u8> {
@@ -198,15 +278,27 @@ pub fn focus_auto_manual(device: u8, auto: bool) -> Vec<u8> {
     frame(device, &[0x01, 0x04, 0x38, if auto { 0x02 } else { 0x03 }])
 }
 
-/// Focus Absolute: 0x01 0x04 0x48 0x00 + 20-bit focus position.
+/// Focus Absolute: 0x01 0x04 0x48 + 16-bit focus position as four nibbles.
+///
+/// Same packing as [`zoom_absolute`]: the reference camera answers the extra
+/// leading `0x00` form with `90 60 02` (syntax error) and accepts the packed
+/// four-nibble form (`81 01 04 48 00 96 ff` moved focus to 0x0096, read back
+/// with the focus inquiry).
 pub fn focus_absolute(device: u8, pos: u32) -> Vec<u8> {
-    let z = zoom20(pos);
-    frame(device, &[0x01, 0x04, 0x48, 0x00, z[0], z[1], z[2], z[3]])
+    let z = nibbles16(pos as i16);
+    frame(device, &[0x01, 0x04, 0x48, z[0], z[1], z[2], z[3]])
 }
 
-/// Preset Set / Recall / Clear: 0x01 0x04 0x3F <op> 0x00 0x00 <preset>.
+/// Preset Set / Recall: 0x01 0x04 0x3F <op> <preset>.
+///
+/// The reference camera accepts only the two-payload-byte form
+/// (`81 01 04 3f 01 00 ff` for set, `81 01 04 3f 02 00 ff` for recall); both
+/// the three- and four-byte forms this crate tried before are answered with
+/// `90 60 02` (syntax error). Recall is coarse on this unit (a stored pan of
+/// 1500 came back as 834), and clear (`03`) is rejected outright, so callers
+/// should verify a recall with an inquiry.
 pub fn preset(device: u8, op: PresetOp, preset_no: u8) -> Vec<u8> {
-    frame(device, &[0x01, 0x04, 0x3F, op as u8, 0x00, 0x00, preset_no])
+    frame(device, &[0x01, 0x04, 0x3F, op as u8, preset_no])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,17 +337,36 @@ pub fn inq_version(device: u8) -> Vec<u8> {
 // Response helpers
 // ---------------------------------------------------------------------------
 
-/// Parse inquiry response data into (pan, tilt) i16 pairs. The wire format is
-/// pan as 4 data bytes then tilt as 4 data bytes; some cameras send 2-byte
-/// values. Returns None when the length does not fit either layout.
+/// Parse a pan-tilt inquiry reply into (pan, tilt).
+///
+/// Standard VISCA answers with eight nibble bytes, four per axis, most
+/// significant nibble first: `90 50 0p 0p 0p 0p 0t 0t 0t 0t FF` for
+/// Pan-tilt Position Inquiry `8x 09 06 12 FF`. On the reference camera in this
+/// repository a reply of `90 50 00 08 04 0f 00 00 00 00 FF` decodes to pan
+/// 0x084F = 2127, which a follow-up move confirmed; frames whose eight data
+/// bytes are all nibbles are therefore decoded that way. Older cameras that
+/// answer with two bytes per axis (all values <= 0x0F is not the only tell)
+/// still fall back to the byte-pair layout when the data cannot be nibbles.
 pub fn parse_pan_tilt(data: &[u8]) -> Option<(i16, i16)> {
-    if data.len() == 8 {
-        Some((be16_to_i16(&data[0..2]), be16_to_i16(&data[4..6])))
-    } else if data.len() == 4 {
-        Some((be16_to_i16(&data[0..2]), be16_to_i16(&data[2..4])))
-    } else {
-        None
+    if data.len() >= 8 {
+        let axis = &data[0..8];
+        if axis.iter().all(|b| *b <= 0x0F) {
+            let pan = (u16::from(axis[0]) << 12)
+                | (u16::from(axis[1]) << 8)
+                | (u16::from(axis[2]) << 4)
+                | u16::from(axis[3]);
+            let tilt = (u16::from(axis[4]) << 12)
+                | (u16::from(axis[5]) << 8)
+                | (u16::from(axis[6]) << 4)
+                | u16::from(axis[7]);
+            return Some((pan as i16, tilt as i16));
+        }
+        return Some((be16_to_i16(&data[0..2]), be16_to_i16(&data[4..6])));
     }
+    if data.len() == 4 {
+        return Some((be16_to_i16(&data[0..2]), be16_to_i16(&data[2..4])));
+    }
+    None
 }
 
 fn be16_to_i16(b: &[u8]) -> i16 {
@@ -309,45 +420,66 @@ mod tests {
 
     #[test]
     fn zoom_absolute_frames() {
-        // zoom 0x12345 -> nibbles 1 2 3 4 5 -> bytes 0x01 0x23 0x04 0x05
+        // The reference camera takes the packed four-nibble form; the
+        // five-nibble form with a leading 0x00 is rejected with syntax error.
         assert_eq!(
-            zoom_absolute(1, 0x12345),
-            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x01, 0x23, 0x04, 0x05, 0xFF]
+            zoom_absolute(1, 0x0069),
+            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x00, 0x06, 0x09, 0xFF]
         );
-        // zoom 0 -> 0 0 0 0
+        assert_eq!(
+            zoom_absolute(1, 0x0200),
+            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x02, 0x00, 0x00, 0xFF]
+        );
         assert_eq!(
             zoom_absolute(1, 0),
-            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF]
+            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x00, 0x00, 0x00, 0xFF]
         );
-        // max 20-bit 0xFFFFF -> 0x0F 0xFF 0x0F 0x0F
         assert_eq!(
-            zoom_absolute(1, 0xFFFFF),
-            vec![0x81, 0x01, 0x04, 0x47, 0x00, 0x0F, 0xFF, 0x0F, 0x0F, 0xFF]
+            zoom_absolute(1, 0xFFFF),
+            vec![0x81, 0x01, 0x04, 0x47, 0x0F, 0x0F, 0x0F, 0x0F, 0xFF]
         );
-        // round-trip through parse
-        let f = zoom_absolute(1, 2100);
-        assert_eq!(parse_zoom20(&f[5..9]), Some(2100));
     }
 
     #[test]
     fn pan_tilt_absolute_frames() {
-        // speeds 24/24, pan 0, tilt 0
+        // speeds 24/24, pan 0, tilt 0: four nibbles per axis
         assert_eq!(
             pan_tilt_absolute(1, 24, 24, 0, 0),
-            vec![0x81, 0x01, 0x06, 0x02, 24, 24, 0x00, 0x00, 0x00, 0x00, 0xFF]
+            vec![
+                0x81, 0x01, 0x06, 0x02, 24, 24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xFF
+            ]
         );
-        // pan -100 (0xFF9C), tilt 100 (0x0064)
+        // pan -100 (0xFF9C -> nibbles 0F 0F 09 0C), tilt 100 (0x0064 -> 00 00 06 04).
+        // Matches grafton-visca's `test_pan_tilt_absolute_position_golden_frame`
+        // layout (pan +144/tilt -72 there, same packing).
         assert_eq!(
             pan_tilt_absolute(1, 12, 12, -100, 100),
-            vec![0x81, 0x01, 0x06, 0x02, 12, 12, 0xFF, 0x9C, 0x00, 0x64, 0xFF]
+            vec![
+                0x81, 0x01, 0x06, 0x02, 12, 12, 0x0F, 0x0F, 0x09, 0x0C, 0x00, 0x00, 0x06, 0x04,
+                0xFF
+            ]
+        );
+        // pan 2000 = 0x07D0 -> nibbles 00 07 0D 00; the reference camera
+        // answers this form with ACK+completion and moves.
+        assert_eq!(
+            pan_tilt_absolute(1, 24, 24, 2000, 0),
+            vec![
+                0x81, 0x01, 0x06, 0x02, 24, 24, 0x00, 0x07, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xFF
+            ]
         );
     }
 
     #[test]
     fn pan_tilt_relative_frames() {
+        // pan +10 (0x000A -> 00 00 00 0A), tilt -10 (0xFFF6 -> 0F 0F 0F 06)
         assert_eq!(
             pan_tilt_relative(1, 8, 8, 10, -10),
-            vec![0x81, 0x01, 0x06, 0x03, 8, 8, 0x00, 0x0A, 0xFF, 0xF6, 0xFF]
+            vec![
+                0x81, 0x01, 0x06, 0x03, 8, 8, 0x00, 0x00, 0x00, 0x0A, 0x0F, 0x0F, 0x0F, 0x06,
+                0xFF
+            ]
         );
     }
 
@@ -355,36 +487,42 @@ mod tests {
     fn home_and_preset_frames() {
         assert_eq!(pan_tilt_home(1), vec![0x81, 0x01, 0x06, 0x04, 0xFF]);
         assert_eq!(pan_tilt_reset(1), vec![0x81, 0x01, 0x06, 0x05, 0xFF]);
+        // Two payload bytes: the reference camera rejects the longer forms.
         assert_eq!(
             preset(1, PresetOp::Set, 3),
-            vec![0x81, 0x01, 0x04, 0x3F, 0x01, 0x00, 0x00, 0x03, 0xFF]
+            vec![0x81, 0x01, 0x04, 0x3F, 0x01, 0x03, 0xFF]
         );
         assert_eq!(
             preset(1, PresetOp::Recall, 0),
-            vec![0x81, 0x01, 0x04, 0x3F, 0x02, 0x00, 0x00, 0x00, 0xFF]
+            vec![0x81, 0x01, 0x04, 0x3F, 0x02, 0x00, 0xFF]
         );
         assert_eq!(
             preset(1, PresetOp::Clear, 7),
-            vec![0x81, 0x01, 0x04, 0x3F, 0x03, 0x00, 0x00, 0x07, 0xFF]
+            vec![0x81, 0x01, 0x04, 0x3F, 0x03, 0x07, 0xFF]
         );
     }
 
     #[test]
     fn drive_frames() {
-        // up at full speed
+        // up at full speed: pan stop, tilt up
         assert_eq!(
-            pan_tilt_drive(1, 24, 24, DIR_UP),
-            vec![0x81, 0x01, 0x06, 0x01, 24, 24, 0x01, 0xFF]
+            pan_tilt_drive(1, 24, 24, DIR_STOP, DIR_UP),
+            vec![0x81, 0x01, 0x06, 0x01, 24, 24, 0x03, 0x01, 0xFF]
         );
-        // right+up diagonal
+        // right + up diagonal: pan right, tilt up
         assert_eq!(
-            pan_tilt_drive(1, 10, 10, DIR_UP | DIR_RIGHT),
-            vec![0x81, 0x01, 0x06, 0x01, 10, 10, 0x09, 0xFF]
+            pan_tilt_drive(1, 10, 10, DIR_RIGHT, DIR_UP),
+            vec![0x81, 0x01, 0x06, 0x01, 10, 10, 0x02, 0x01, 0xFF]
+        );
+        // left alone: pan left, tilt stop
+        assert_eq!(
+            pan_tilt_drive(1, 10, 10, DIR_LEFT, DIR_STOP),
+            vec![0x81, 0x01, 0x06, 0x01, 10, 10, 0x01, 0x03, 0xFF]
         );
         // stop
         assert_eq!(
-            pan_tilt_drive(1, 0, 0, DIR_STOP),
-            vec![0x81, 0x01, 0x06, 0x01, 0, 0, 0x00, 0xFF]
+            pan_tilt_drive(1, 0, 0, DIR_STOP, DIR_STOP),
+            vec![0x81, 0x01, 0x06, 0x01, 0, 0, 0x03, 0x03, 0xFF]
         );
     }
 
@@ -395,10 +533,10 @@ mod tests {
         assert_eq!(focus_far_near(1, 0x00), vec![0x81, 0x01, 0x04, 0x08, 0x00, 0xFF]);
         assert_eq!(focus_auto_manual(1, true), vec![0x81, 0x01, 0x04, 0x38, 0x02, 0xFF]);
         assert_eq!(focus_auto_manual(1, false), vec![0x81, 0x01, 0x04, 0x38, 0x03, 0xFF]);
-        // focus absolute 0x12345 -> nibbles 1 2 3 4 5
+        // focus absolute 0x0096 -> packed four nibbles
         assert_eq!(
-            focus_absolute(1, 0x12345),
-            vec![0x81, 0x01, 0x04, 0x48, 0x00, 0x01, 0x23, 0x04, 0x05, 0xFF]
+            focus_absolute(1, 0x0096),
+            vec![0x81, 0x01, 0x04, 0x48, 0x00, 0x00, 0x09, 0x06, 0xFF]
         );
     }
 
@@ -437,10 +575,32 @@ mod tests {
 
     #[test]
     fn parse_inquiry_data() {
-        // pan=0x0000 tilt=0x0000 (8-byte layout)
+        // The reference camera reports pan 2127 (0x084F) as four nibbles per
+        // axis: 00 08 04 0F for pan, 00 00 00 00 for tilt.
+        assert_eq!(
+            parse_pan_tilt(&[0x00, 0x08, 0x04, 0x0F, 0x00, 0x00, 0x00, 0x00]),
+            Some((0x084F, 0))
+        );
+        // Home: pan=0 tilt=0; the previous byte-pair decoding also gave 0 here,
+        // which is why the defect went unnoticed.
         assert_eq!(
             parse_pan_tilt(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
             Some((0, 0))
+        );
+        // Negative pan -257 (0xFEFF) as nibbles 0F 0E 0F 0F.
+        assert_eq!(
+            parse_pan_tilt(&[0x0F, 0x0E, 0x0F, 0x0F, 0x00, 0x00, 0x00, 0x00]),
+            Some((-257, 0))
+        );
+        // Tilt 404 (0x0194) as nibbles 00 01 09 04.
+        assert_eq!(
+            parse_pan_tilt(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x09, 0x04]),
+            Some((0, 404))
+        );
+        // A frame that cannot be nibbles keeps the legacy byte-pair decoding.
+        assert_eq!(
+            parse_pan_tilt(&[0xFF, 0x9C, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00]),
+            Some((-100, 100))
         );
         // 4-byte layout: pan 100, tilt -100
         assert_eq!(parse_pan_tilt(&[0x00, 0x64, 0xFF, 0x9C]), Some((100, -100)));

@@ -207,6 +207,15 @@ impl ControlBackend for V4l2Backend {
 }
 
 /// Read the current pan/tilt/zoom via a backend.
+///
+/// Treat the result as a register read, not as a position measurement. On the
+/// UVC camera this project was verified against (Huawei `12d1:4321`), the pan,
+/// tilt and zoom controls accept and echo any value in their declared range
+/// without moving the lens: writing pan 612000, -612000, tilt 324000, -324000,
+/// zoom 750 and zoom 5 left the camera's own VISCA pan/tilt inquiry at 0/0 and
+/// its zoom inquiry unchanged, and the captured frames were unchanged apart
+/// from sensor noise. The VISCA inquiry is the authoritative position source on
+/// that hardware; see `PtzcamServer::read_visca_position`.
 pub fn read_position(b: &mut dyn ControlBackend) -> io::Result<PanTiltZoom> {
     Ok(PanTiltZoom {
         pan: b.get(CID_PAN)?,
