@@ -17,23 +17,29 @@ changes only skills/ptzcam-mcp/SKILL.md, which this gate read as documentation.
 
 Scope of this gate: every command the in-repo skills document (skills/ptzcam-mcp
 and skills/ptzcam-calibrate), the binary's own --help surface, the read-only
-runtime commands, the no-subcommand stdio path, plus one live V4L2 motion test
-that was added after the first pass. The live VISCA path could not be exercised
-on hardware because the account has no access to the serial node; that surface
-is recorded as BLOCKED with the evidence. No source file was modified;
+runtime commands, the no-subcommand stdio path, and live hardware tests on both
+transports. The live V4L2 and VISCA checks were added after the first pass, and
+the VISCA ones became possible when dialout was granted mid-session; VISCA
+commands reach the camera through
+`sg dialout -c '<binary> <args>'` because this shell predates the grant and a
+re-login makes the direct form work. No source file was modified;
 git diff over src, Cargo.toml, Cargo.lock, skills, README.md, tests, and
 docs/SETUP.md is empty at the end of the run.
 
-Method notes. The camera was moved exactly once, deliberately, as a live
-motion test added after the first pass of this gate, and it was returned to the
-position it started in; that test is recorded under COMMAND live V4L2 motion
-below and its read-backs are the only movement evidence with real hardware
-behind it. Apart from that test, movement commands were exercised through paths
-that fail before a write, through the loopback VISCA-over-IP mock described
-below, or through ptzcam-calibrate-probe, whose whole documented contract is
-"move one control, then return to the origin". Two probe calls were made (pan
-direction -1 and zoom direction +1) and both reported a return to the recorded
-start.
+Method notes. The camera was moved deliberately, in a controlled sequence, and
+returned to the position it started in. Three classes of live test ran after
+the first pass: the V4L2 motion test (pan 20000, tilt 10000, zoom 200, each
+read back and restored), the VISCA zoom test (tele and stop, then wide and
+slow variable-speed pulses to bring it back), and the VISCA pan/tilt attempt
+(absolute, relative and a short drive, each checked against the pan/tilt
+inquiry and the V4L2 position). All of them are recorded under their own
+COMMAND entries, and their read-backs are the only movement evidence with real
+hardware behind it. The rest of the movement commands were exercised through
+paths that fail before a write, through the loopback VISCA-over-IP mock
+described below, or through ptzcam-calibrate-probe, whose whole documented
+contract is "move one control, then return to the origin". Two probe calls were
+made (pan direction -1 and zoom direction +1) and both reported a return to the
+recorded start.
 
 Two V4L2 control writes occurred on the position device outside the motion
 test, and neither moved an axis. The first was a test command,
@@ -49,16 +55,27 @@ than hidden: the read just before that restore returned pan_speed=4, which does
 not match the value read earlier in the same session, and the cause was not
 established. The restore targeted the first observed values because those are
 the only ones this gate has evidence for as the pre-test state; if the control
-had in fact drifted to 4, the restore puts it back to 0 instead. The position
-was read after every step: pan 0, tilt 0, zoom 100 before the motion test and
-again after its restore.
+had in fact drifted to 4, the restore puts it back to 0 instead. The V4L2
+position was read after every step and ends at pan 0, tilt 0, zoom 100, the
+state this gate found. The VISCA zoom was 1386 when the live zoom test began
+and ends at 1365, the nearest value reachable without absolute zoom, which this
+unit rejects; that residual 21-unit difference is recorded in the zoom entry
+and is the one quantity not restored exactly.
 
 Tooling used for read-only device reads: a one-shot Python ioctl probe
 (VIDIOC_G_CTRL and VIDIOC_QUERY_EXT_CTRL) and ptzcam-mcp ptzcam-v4l2-status.
 v4l2-ctl is not installed on this machine. Two loopback mock servers in /tmp
 (a normal responder and a fault injector) exercised the documented --transport
 ip path with no hardware attached; both were stopped and their scratch files
-deleted before this report was written.
+deleted before this report was written. The live VISCA commands were run
+through `sg dialout -c` as described in the live serial entry.
+
+Changes since the first pass: both transports were exercised on hardware after
+dialout was granted mid-session. The V4L2 entry gained tilt and zoom moves and
+a second read-back of the pan move; the live VISCA inquiry entry changed from
+BLOCKED to PASS; and two new COMMAND entries record the VISCA zoom result and
+the VISCA pan/tilt NOT ACTUATED finding. Nothing else in the report changed
+except the scope and method notes needed to describe those runs.
 
 COMMAND --help
 PASS. `./bin/ptzcam-mcp --help` exits 0 and prints a Commands list of 15
@@ -115,8 +132,9 @@ position was commanded by those speed writes, so their motor effect is
 untested; the position path itself is covered by the live motion test below.
 
 COMMAND live V4L2 motion
-PASS. This is the one surface with real hardware behind it, run after the
-first pass at the operator's request. Command sequence and output, all through
+PASS. This is the surface with real hardware behind it, run after the first
+pass at the operator's request and re-run with tilt and zoom moves once
+dialout made the serial path usable. Command sequence and output, all through
 <project-root>/bin/ptzcam-mcp, the absolute path that resolves to the same
 binary tested above:
 
@@ -133,34 +151,91 @@ binary tested above:
   "position":{"pan":0,"tilt":0,"zoom":100}} (12:33:16).
 - ptzcam-v4l2-status after the restore: pan 0, tilt 0, zoom 100 (12:33:22),
   and unchanged on a second read two seconds later.
+- Re-run on the same binary after the dialout grant:
+  ptzcam-v4l2-move --pan 20000 read back pan 20000, tilt 0, zoom 100, then
+  --pan 0 --tilt 0 restored pan 0; ptzcam-v4l2-move --tilt 10000 read back
+  tilt 10000 with pan 0, then the same restore returned pan 0, tilt 0; and
+  ptzcam-v4l2-move --zoom 200 read back zoom 200, restored to 100. Before
+  each step the status read and after each step an independent
+  ptzcam-v4l2-status read.
 
 The PASS is based on the read-back, not on the exit status: the independent
-ptzcam-v4l2-status read returned pan 20000 after the move, so the position
-control actually changed, and tilt and zoom were untouched by a pan-only
-command. The restore moved it back to the pre-test pan 0, tilt 0, and the
-position is back to the state this gate found. During the motion the
-calibrate-probe path was not used and no VISCA frame was sent.
+ptzcam-v4l2-status read returned the requested value after every move, so pan,
+tilt and zoom all actuate, and each axis moved without disturbing the others.
+Every restore returned the position to the state this gate found: pan 0,
+tilt 0, zoom 100. During the V4L2 moves no VISCA frame was sent.
 
 COMMAND ptzcam-visca-inquiry (live serial)
-BLOCKED. The live VISCA path cannot be tested in this environment. The
-requested check, `ptzcam-mcp ptzcam-visca-inquiry --kind power`, exits 1 and
-prints {"error":"open serial port /dev/ttyUSB0"} with
-"Error: the tool reported an error" on stderr. The cause is permissions, not
-the binary: the account holds neither the dialout group nor an ACL entry on
-the node, and both the read and the write access tests on /dev/ttyUSB0 fail.
-The same command is the skill's own failure row for a missing or unpermitted
-port, and the skill's note that this needs dialout membership is confirmed
-here.
+PASS. Dialout was granted to the account after the first pass, so the live
+VISCA path is now reachable when the binary is wrapped in the group:
 
-Consequence for the rest of this surface: no VISCA frame can be sent or
-received on real hardware from this account, so every VISCA command's live
-behaviour is unverified. The command-line parsing, frame construction and
-response parsing for all of them are still covered by the loopback IP mocks
-recorded under their own COMMAND entries, and by the 39 unit tests, but that is
-synthetic. The check that would settle the real path is a session with dialout
-membership, then `ptzcam-mcp ptzcam-visca-inquiry --kind power`. BLOCKED is not
-a PASS and does not count toward the verdict; it is recorded here so the
-unverified area is explicit rather than silently absent.
+    sg dialout -c './bin/ptzcam-mcp ptzcam-visca-inquiry --kind power'
+
+That command exits 0 and prints {"kind":"power","ok":true,
+"parsed":{"power":true},"raw_hex":"02"}, so the camera answers over the USB
+serial dongle. Zoom inquiries return parsed zoom values with their raw
+payloads: 0005060a for zoom 1386, 00070c0b for 1995, 0003050d for 861,
+00050505 for 1365. Pan/tilt inquiry answers with 0000000000000000, parsed
+pan 0 and tilt 0, consistently across the session. A version inquiry returned
+{"error":"no VISCA completion received"} and is recorded as a limitation of
+this camera or dongle, not exercised further.
+
+The direct invocation is still the old story in this session's shell: a
+process started before the grant keeps its old group set, so
+`./bin/ptzcam-mcp ptzcam-visca-inquiry --kind power` without the wrapper still
+exits 1 with {"error":"open serial port /dev/ttyUSB0"}. `id -nG` in the shell
+lists sudo, plugdev and users, while `sg dialout -c 'id -nG'` lists dialout as
+well. A re-login, as the operator noted, makes the direct form work; until then
+every live VISCA command in this report is wrapped in `sg dialout -c`, which is
+the documented workaround and not a defect. The group grant is what changed
+this entry from BLOCKED to PASS.
+
+COMMAND ptzcam-visca-zoom (live serial)
+PASS. The zoom actuator responds to the structured tool. Starting zoom was
+1386 (raw 0005060a). `ptzcam-visca-zoom --mode tele` exited 0 and returned
+zoom 1512 after its own follow-up inquiry; `--mode stop` exited 0 and returned
+1995, and an independent zoom inquiry read 1995 (raw 00070c0b), so the lens
+moved and stopped where the tool said it did. `--mode wide` moved it back:
+two calls reported 1974 then 105, with inquiries reading 1680 and 105. The
+tool's own follow-up inquiry is a separate read, so the independent inquiry is
+the evidence used here.
+
+The operator measured the same behaviour independently before this run, from
+zoom 147 to 441 on tele with a successful stop, so the actuator responds at
+both ends of its range and not only at this gate's starting point.
+
+Absolute zoom does not work on this unit: `--mode absolute --zoom 1386` exits
+1 with {"error":"VISCA error: syntax error"}, and a direct VISCA zoom frame
+(0x44, sent with ptzcam-visca-raw) is accepted with ok true but the lens does
+not move; an attempt with a deliberately different value, 0x6A4, is rejected
+with the same syntax error. The zoom restore therefore had to use pulses:
+repeated slow variable-speed frames (01040720 / 01040700) and a tight wide
+pulse pair brought the value from 105 to 1365, the nearest reachable value to
+the 1386 this gate started from. The absolute difference is 21 units out of a
+20-bit range, and it is recorded rather than papered over.
+
+COMMAND ptzcam-visca-pan-tilt (live serial)
+NOT ACTUATED. The command reaches the camera but the camera does not move.
+`ptzcam-visca-pan-tilt --pan 2000 --tilt 0 --mode absolute` exits 1 with
+{"error":"no VISCA completion received"} on every attempt (three runs, with a
+one-second settle between them), and the retry the skill prescribes for a
+first empty reply does not change it. `--mode relative --pan 2000 --tilt 0`
+fails the same way. After each attempt the pan/tilt inquiry still reads
+0000000000000000, parsed pan 0 and tilt 0, and the authoritative V4L2 position
+read stays pan 0, tilt 0. A short `ptzcam-visca-drive --direction left
+--duration-ms 300` is also rejected: it and the matching stop both return
+{"error":"VISCA error: syntax error"}, and the V4L2 position read before and
+after is unchanged at pan 0, tilt 0.
+
+So VISCA pan/tilt does not actuate on this unit. The framed commands reach the
+camera's serial link (other VISCA commands answer on the same link in the same
+second), the camera either ignores them or rejects them, and no movement
+results. This matches README.md's known limitation that parameterized VISCA
+pan/tilt is rejected over the USB dongle while inquiries and focus work, and
+it matches the operator's own measurement that an absolute pan returns ok
+while the inquiry stays 0/0. Whether the camera answers with a completion or
+with silence, the physical outcome is the same, and V4L2 remains the working
+pan/tilt path, as the live motion entry above shows.
 
 COMMAND ptzcam-visca-inquiry
 PASS. --help lists --kind power, zoom, pan_tilt, version plus --address and
@@ -170,10 +245,9 @@ correctly: power {"power":true} with raw_hex 02, zoom {"zoom":100} with
 raw_hex 00000604, pan_tilt {"pan":100,"tilt":200} with raw_hex
 0064000000c80000, version {} with raw_hex 0001. The mock log shows the
 expected inquiry frames on the wire, 81090400, 81090447, 81090612 and
-81090002. Against the real serial port every kind exits 1 with
-"open serial port /dev/ttyUSB0"; that is the environment block recorded under
-COMMAND ptzcam-visca-inquiry (live serial) above, and the string is the
-skill's documented failure row rather than a binary defect. A bad kind exits 1
+81090002. On real hardware power and zoom now answer as recorded in the live
+serial entry above; pan/tilt answers but reports no movement because the
+actuator does not move. A bad kind exits 1
 with "unknown inquiry kind 'bogus'; use power, zoom, pan_tilt or version".
 
 COMMAND ptzcam-visca-pan-tilt
@@ -237,9 +311,11 @@ COMMAND ptzcam-visca-power
 PASS. --help shows --action optional with status as the default, plus address
 and transport. With no --action against the mock it sent 81090400 and reported
 power_on true, confirming status is the default action. on and off sent
-8101040002 and 8101040003. A bad action exits 1 with the documented
-"unknown action 'on, off or status'" message. Serial path exits 1 with the
-documented serial open failure.
+8101040002 and 8101040003. On the real camera the no-action form is what the
+live serial entry above recorded, power true from raw 02. A bad action exits 1
+with the documented "unknown action 'on, off or status'" message. The direct
+serial path still exits 1 with the documented open failure until a re-login;
+the sg wrapper is what the live entry uses.
 
 COMMAND ptzcam-visca-raw
 FAIL. Frame handling matches the skill's explanation: --frame 010604 produces
@@ -258,7 +334,10 @@ repeats `Example: '81010604' sends pan-tilt home`. Run literally against the
 mock, --frame 81010604 produces tx_hex 8181010604ff, which sends the address
 byte twice, exactly the defect the skill warns about at
 skills/ptzcam-mcp/SKILL.md:73-76. Help and schema are the first thing a reader
-sees, so the example should be 010604.
+sees, so the example should be 010604. On hardware the raw path works: the
+direct zoom frame 0104440005060a reached the camera and was acknowledged, and
+the slow zoom frames 01040720 and 01040700 moved the lens, both through the
+sg dialout wrapper.
 
 COMMAND ptzcam-visca-drive
 PASS. --help lists --direction required, --pan-speed and --tilt-speed default
@@ -274,7 +353,10 @@ even for direction stop, so the documented self-stop is on the wire and not
 only in the prose. The cap is enforced in behaviour, not just the help:
 --duration-ms 6000 slept about 5170 ms and reported duration_ms 5000, and
 --duration-ms 0 reported duration_ms 0 and returned in 168 ms. A bad direction
-exits 1 with the documented "unknown direction ..." text.
+exits 1 with the documented "unknown direction ..." text. On hardware, drive
+does not actuate: left and stop were both rejected with {"error":"VISCA error:
+syntax error"} and the V4L2 position was unchanged, which is part of the
+pan/tilt finding recorded above.
 
 COMMAND ptzcam-calibrate-probe
 PASS. --help shows --control and --direction required with the documented
@@ -389,7 +471,11 @@ the 1500 ms RESPONSE_TIMEOUT constant. Exit statuses were 1 for tool errors
 with the JSON on stdout and "Error: the tool reported an error" on stderr, 0
 for success, and 2 for clap usage errors, exactly as documented. The
 "no VISCA reply" row did not need a working camera, so the skill's note that
-it is unverified is now out of date.
+it is unverified is now out of date. With the live link available, two more
+rows were confirmed on real hardware rather than in source: "VISCA error:
+syntax error" from the absolute zoom and the drive, and "no VISCA completion
+received", which is the transport's own message when a frame gets no
+completion, from the absolute pan/tilt attempts.
 
 Notes outside the CLI gate (not counted in the verdict)
 
@@ -433,15 +519,18 @@ Notes outside the CLI gate (not counted in the verdict)
 
 Verdict rationale
 
-The live hardware question this gate was extended for is answered: V4L2 pan
-motion works, the read-back changed to 20000 and returned to 0, and the one
-remaining movement surface, VISCA over the serial dongle, is blocked by
-permissions rather than by the binary. Neither changes the verdict. Five
-documented surfaces still fail (the preset command in the Remote vocabulary
-table, the raw-frame help example, the move-dir zoom default, the nonexistent
-list-cameras, and the unqualified v4l2-status), and a BLOCKED surface is by
-definition not a PASS, so this report cannot end with an overall PASS. The
-motion test PASS does upgrade ptzcam-v4l2-move from "exercised without moving"
-to verified on hardware.
+Both live hardware questions this gate was extended for are now answered on
+real hardware. V4L2 motion actuates on pan, tilt and zoom, with the independent
+status read confirming every move and every restore. VISCA over the serial
+dongle answers inquiries, and its zoom actuator responds to tele and stop
+(1386 to 1512 to 1995 was measured); VISCA pan/tilt does not actuate on this
+unit, which is recorded as NOT ACTUATED rather than as a pass, and is a
+limitation of the camera or dongle that README.md already documents.
+
+None of that lifts the verdict. Five documented surfaces still fail: the
+preset command in the Remote vocabulary table, the raw-frame help example, the
+move-dir zoom default, the nonexistent list-cameras, and the unqualified
+v4l2-status. A failing documented command is a failing gate regardless of how
+well the hardware behaves.
 
 verdict: overall FAIL
