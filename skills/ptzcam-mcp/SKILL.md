@@ -1,149 +1,223 @@
 ---
 name: ptzcam-mcp
 description: >
-  PTZ camera control through the ptzcam-mcp MCP server: pan, tilt and zoom
-  over V4L2 on the video node, or Sony VISCA over serial / IP. Covers the
-  camera remote vocabulary: home, reset, arrow keys, zoom +/-, focus
-  far/near/auto, and presets.
-argument-hint: "[tool-name] [arguments]"
-when-to-use: ptz camera, ptzcam, visca, pan tilt zoom, move camera, camera control, /ptzcam-mcp
+  PTZ camera control over V4L2 and Sony VISCA, one native subcommand per MCP
+  tool, with mcp-call as the fallback. Use when the task is to pan, tilt,
+  zoom, focus, set or recall a preset, power, home, reset, or read the
+  position of a PTZ camera.
+argument-hint: "[subcommand] [--flags]"
+when-to-use: ptz camera, ptzcam, visca, pan tilt zoom, move camera, camera control, camera position, ptzcam-mcp subcommand, /ptzcam-mcp
 user-invocable: true
 ---
 
-# ptzcam-mcp — PTZ camera control
+# ptzcam-mcp - PTZ camera control
 
-The ptzcam-mcp server drives a Sony-VISCA-compatible PTZ camera over two
-transports:
+The binary `<project-root>/bin/ptzcam-mcp` drives a Sony-VISCA-compatible PTZ
+camera over V4L2 controls on the video node and over VISCA serial or IP; one
+subcommand exists per MCP tool, named after the tool with hyphens, and each
+runs that tool once and prints the tool's JSON.
 
-- V4L2 controls on the video node (on this machine: /dev/video2, pan
-  -612000..612000, tilt -324000..324000, zoom 5..750).
-- Sony VISCA over serial (this machine: /dev/ttyUSB0 at 9600 8N1, the
-  camera's CH341 dongle) and VISCA-over-IP (set PTZCAM_IP_HOST when the
-  camera is on Ethernet; default port 52381).
+## Commands
 
-## Running one tool from the shell (native CLI)
+Run from the project root, or use the absolute path of the installed binary.
 
-The ptzcam-mcp binary is also a CLI: one subcommand per tool, named after
-the tool with hyphens. It needs no MCP client and loads nothing into a
-session. Prefer it for one-off calls; `mcp-call` is the fallback when the
-binary is not on the machine.
+```bash
+bin/ptzcam-mcp --help
+bin/ptzcam-mcp --version
+bin/ptzcam-mcp ptzcam-status
+bin/ptzcam-mcp ptzcam-v4l2-status
+bin/ptzcam-mcp ptzcam-v4l2-move --pan 0 --tilt 0 --zoom 5
+bin/ptzcam-mcp ptzcam-visca-inquiry --kind pan_tilt
+bin/ptzcam-mcp ptzcam-visca-pan-tilt --pan 1000 --tilt 500 --mode relative
+bin/ptzcam-mcp ptzcam-visca-zoom --mode tele
+bin/ptzcam-mcp ptzcam-visca-focus --action auto
+bin/ptzcam-mcp ptzcam-visca-home
+bin/ptzcam-mcp ptzcam-visca-reset
+bin/ptzcam-mcp ptzcam-visca-preset --op recall --preset 1
+bin/ptzcam-mcp ptzcam-visca-power --action status
+bin/ptzcam-mcp ptzcam-visca-raw --frame 010604
+bin/ptzcam-mcp ptzcam-visca-drive --direction left --duration-ms 300
+bin/ptzcam-mcp ptzcam-calibrate-probe --control pan --direction 1
+bin/ptzcam-mcp ptzcam-move-dir --direction up
+```
 
-    ptzcam-mcp --help
-    ptzcam-mcp ptzcam-status
-    ptzcam-mcp ptzcam-v4l2-status
-    ptzcam-mcp ptzcam-v4l2-move --pan 0 --tilt 0 --zoom 5
-    ptzcam-mcp ptzcam-visca-inquiry --kind pan_tilt
-    ptzcam-mcp ptzcam-visca-drive --direction left --duration-ms 300
-    ptzcam-mcp ptzcam-visca-zoom --mode tele
-    ptzcam-mcp ptzcam-calibrate-probe --control pan --direction 1
-    ptzcam-mcp ptzcam-move-dir --direction up
+Every VISCA subcommand accepts `--address 1..=7` (default 1) and
+`--transport serial|ip` (default serial; `ip` requires `PTZCAM_IP_HOST`).
 
-Every VISCA subcommand takes `--address 1..=7` and `--transport
-serial|ip`. Arguments are long flags mirroring the tool parameters. The
-JSON printed is the tool's own reply, and the exit status is non-zero
-when that reply carries an `error` field. With no subcommand the binary
-serves MCP over stdio, which is how the registration runs it.
+With no subcommand the binary serves MCP over stdio, which is the default
+mode; a shell call therefore always names a subcommand. `mcp-call` is the
+fallback when the binary is not available:
 
-mcp-call fallback:
+```bash
+mcp-call ptzcam-mcp --list
+mcp-call ptzcam-mcp ptzcam_v4l2_status '{}'
+mcp-call ptzcam-mcp ptzcam_calibrate_probe '{"control":"pan","direction":1}'
+```
 
-    mcp-call ptzcam-mcp --list
-    mcp-call ptzcam-mcp ptzcam_v4l2_status '{}'
+## Subcommand arguments
 
-## When to use
-
-- Move the camera: pan, tilt, zoom in/out, home, reset, presets.
-- Read the camera state: current pan/tilt/zoom, power, focus.
-- Anything that maps to the camera remote: Home, Reset, arrows, Zoom +/-, 
-  Far/Near/Auto.
-
-## Tools
-
-V4L2 (video node):
-
-- `ptzcam-status` — overall state: configured transports, current position,
-  ranges, whether the serial port exists. Call this first.
-- `ptzcam-v4l2-status` — current pan/tilt/zoom and device ranges in V4L2
-  units (the canonical position source).
-- `ptzcam-v4l2-move` — absolute pan/tilt/zoom move, any subset of axes,
-  values clamped to the device range; optional pan/tilt speed (1..=24).
-- `ptzcam-calibrate-probe` — calibration helper: move one control by a
-  given amount and automatically return to origin (see the
-  ptzcam-calibrate skill).
-- `ptzcam-move-dir` — move in a logical direction (up/down/left/right/
-  zoom_in/zoom_out, or diagonals) using the calibration file, so "up"
-  moves up even on cameras with swapped or inverted axes.
-
-VISCA (serial or IP; every tool takes optional `address` 1..=7 and
-`transport` "serial" (default) or "ip"):
-
-- `ptzcam-visca-inquiry` — read-only: kind `power`, `zoom`, `pan_tilt`, or
-  `version`. Returns the parsed value plus the raw response hex.
-- `ptzcam-visca-pan-tilt` — absolute or relative pan/tilt move, 16-bit
-  signed values, speeds 1..=24.
-- `ptzcam-visca-drive` — continuous directional movement (the arrow keys):
-  up/down/left/right and diagonals, for a duration in ms (default 300),
-  then auto-stop.
-- `ptzcam-visca-zoom` — absolute zoom (20-bit) or `tele` / `wide` / `stop`.
-- `ptzcam-visca-focus` — `far` / `near` / `stop` / `auto` / `manual` /
-  `absolute`.
-- `ptzcam-visca-home` — pan/tilt home (center).
-- `ptzcam-visca-reset` — pan/tilt reset (mechanical center).
-- `ptzcam-visca-preset` — `set` / `recall` / `clear` a preset number.
-- `ptzcam-visca-power` — `on` / `off` / `status`.
-- `ptzcam-visca-raw` — raw VISCA frame as hex, for anything uncovered.
-
-## Remote control reference
-
-The camera remote maps onto the tools like this:
-
-| Remote button | Meaning | Tool call |
+| Subcommand | Required flags | Values |
 | --- | --- | --- |
-| Home | return to center | ptzcam-visca-home |
-| Reset | mechanical center | ptzcam-visca-reset |
-| Left / Right | pan direction | ptzcam-visca-drive direction left/right |
-| Up / Down | tilt direction | ptzcam-visca-drive direction up/down |
-| Zoom + | zoom in | ptzcam-visca-zoom mode tele |
-| Zoom - | zoom out | ptzcam-visca-zoom mode wide |
-| Far | focus far | ptzcam-visca-focus action far |
-| Near | focus near | ptzcam-visca-focus action near |
-| Auto | autofocus on | ptzcam-visca-focus action auto |
-| Preset 1..N | store / go to | ptzcam-visca-preset op set/recall |
+| ptzcam-v4l2-move | none | `--pan`, `--tilt`, `--zoom` absolute; `--pan-speed`, `--tilt-speed` 1..=24 |
+| ptzcam-visca-inquiry | `--kind` | power, zoom, pan_tilt, version |
+| ptzcam-visca-pan-tilt | `--pan`, `--tilt` | 16-bit signed; `--mode` absolute (default) or relative; speeds 1..=24, default 12 |
+| ptzcam-visca-zoom | `--mode` | absolute (needs `--zoom` 20-bit), tele, wide, stop |
+| ptzcam-visca-focus | `--action` | far, near, stop, auto, manual, absolute (needs `--focus` 20-bit) |
+| ptzcam-visca-preset | `--op`, `--preset` | set, recall, clear; preset 0..=255, camera-dependent |
+| ptzcam-visca-power | none | `--action` on, off, status (default) |
+| ptzcam-visca-raw | `--frame` | command bytes after the address byte, no 0xFF; 1..=16 bytes of hex |
+| ptzcam-visca-drive | `--direction` | up, down, left, right, upleft, upright, downleft, downright, stop; `--duration-ms` default 300, capped 5000 |
+| ptzcam-calibrate-probe | `--control`, `--direction` | control pan, tilt, zoom; direction 1 or -1; `--amount`, `--speed` |
+| ptzcam-move-dir | `--direction` | up, down, left, right, zoom_in, zoom_out, diagonals; `--amount` (default 80000 for every direction), `--speed`, `--calibration` |
 
-## Typical workflow
+The raw frame is wrapped with the address byte and the 0xFF terminator, so
+`--frame 010604` sends `81 01 06 04 FF` (pan-tilt home) at address 1; the
+`--frame` help example `81010604` includes the address byte and would send it
+twice.
 
-1. `ptzcam-status` — confirm transports and current position.
-2. `ptzcam-visca-inquiry` kind `pan_tilt` (or `ptzcam-v4l2-status`) — read
-   where the camera is.
-3. Move: `ptzcam-visca-pan-tilt` for an exact position, `ptzcam-visca-drive`
-   for arrow-style nudging, `ptzcam-visca-zoom` for the lens.
-4. Confirm with the same inquiry; capture the frame in OBS
-   (`obs-save-source-screenshot`) to verify visually.
+`ptzcam-move-dir` uses 80000 for every direction, including zoom; pass
+`--amount 50` for `zoom_in` and `zoom_out` or the zoom target lands far past
+the device maximum and clamps.
+
+## Configuration
+
+Environment variables, read by both the CLI and the stdio server:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PTZCAM_V4L2_DEVICE` | `/dev/video2` | video node for V4L2 controls |
+| `PTZCAM_SERIAL_PORT` | `/dev/ttyUSB0` | VISCA serial port |
+| `PTZCAM_SERIAL_BAUD` | `9600` | serial baud rate, 8N1 |
+| `PTZCAM_IP_HOST` | unset | VISCA-over-IP host |
+| `PTZCAM_IP_PORT` | `52381` | VISCA-over-IP TCP port |
+| `PTZCAM_CALIBRATION` | `$HOME/.config/ptzcam-mcp/calibration.json` | axis calibration file |
+
+## Procedure
+
+1. Confirm the binary and the subcommand set: `bin/ptzcam-mcp --help`.
+   Expect 15 `ptzcam-*` subcommands.
+2. Read the configured transports and the current position:
+   `bin/ptzcam-mcp ptzcam-status`. A null `v4l2_open_error` means the video
+   node opened and `position` is present.
+3. Read the position in V4L2 units before a move:
+   `bin/ptzcam-mcp ptzcam-v4l2-status`. Treat this as the canonical position
+   source.
+4. Move over V4L2 with absolute values, naming only the axes to change:
+   `bin/ptzcam-mcp ptzcam-v4l2-move --pan 0 --tilt 0 --zoom 5`. Values are
+   clamped to the device range. Negative positions are ordinary values and
+   need no `--` guard.
+5. Move in a logical direction through the calibration file when a physical
+   axis may be swapped or inverted: `bin/ptzcam-mcp ptzcam-move-dir
+   --direction up`. A missing file or an uncalibrated direction returns an
+   error; run the ptzcam-calibrate skill.
+6. Read VISCA state when the serial or IP path is configured:
+   `bin/ptzcam-mcp ptzcam-visca-inquiry --kind pan_tilt`. The reply carries
+   `raw_hex` plus `parsed`.
+7. Send a VISCA absolute or relative pan/tilt move:
+   `bin/ptzcam-mcp ptzcam-visca-pan-tilt --pan 1000 --tilt 500 --mode
+   relative`.
+8. Nudge with the arrow-key equivalent:
+   `bin/ptzcam-mcp ptzcam-visca-drive --direction left --duration-ms 300`.
+   The subcommand sends stop after `duration_ms`; `--direction stop` halts an
+   in-progress drive.
+9. Confirm every move with a fresh read: `bin/ptzcam-mcp ptzcam-v4l2-status`
+   or `bin/ptzcam-mcp ptzcam-visca-inquiry --kind pan_tilt`.
+
+## Remote vocabulary
+
+| Remote button | Tool call |
+| --- | --- |
+| Home | `bin/ptzcam-mcp ptzcam-visca-home` |
+| Reset | `bin/ptzcam-mcp ptzcam-visca-reset` |
+| Left / Right / Up / Down | `bin/ptzcam-mcp ptzcam-visca-drive --direction left` |
+| Zoom + / Zoom - | `bin/ptzcam-mcp ptzcam-visca-zoom --mode tele` / `--mode wide` |
+| Far / Near / Auto | `bin/ptzcam-mcp ptzcam-visca-focus --action far` / `near` / `auto` |
+| Preset 1..N | `bin/ptzcam-mcp ptzcam-visca-preset --op set` / `recall` |
+
+## Verification
+
+Run `bin/ptzcam-mcp ptzcam-v4l2-status` and require exit 0, a JSON object
+carrying `device`, `position` with pan, tilt and zoom, and `ranges`, and no
+top-level `error` key. Position values depend on the camera state.
+
+Run `bin/ptzcam-mcp --help | grep -c '^  ptzcam-'` and require `15`.
+
+Verify the stdio default without starting a server session:
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' | timeout 5 bin/ptzcam-mcp
+```
+
+Success is exit 0 and a JSON line with `"result"` and `"serverInfo"`.
+
+For a visual check after a move, capture one frame from the same video node
+through the rustcv-mcp CLI route (`capture-frame --device-index 2
+--output-path <file>.jpg`) as the rustcv-mcp skill documents, then read the
+image. The V4L2 control reads in this skill stay authoritative for position.
+
+## Failure handling
+
+The tool JSON goes to stdout and the summary line `Error: the tool reported an
+error` goes to stderr. Exit status: 0 success, 1 tool error (the JSON is still
+printed), 2 clap usage error.
+
+| Output | Meaning | Next action |
+| --- | --- | --- |
+| `open serial port <path>` | the serial port is missing, not permitted, or held by another process | check `PTZCAM_SERIAL_PORT`, confirm membership of the `dialout` group with `id -nG`, close other holders |
+| `VISCA over IP not configured; set PTZCAM_IP_HOST` | `--transport ip` without a host | set `PTZCAM_IP_HOST`, and `PTZCAM_IP_PORT` when not 52381 |
+| `no VISCA reply within timeout` | wrong port or baud, camera asleep, or an empty first reply after the port opens | retry once, then check power, wiring, baud |
+| `VISCA error: syntax error` or `VISCA error: command not executable` | the camera rejected the frame; parameterized VISCA pan/tilt is rejected over some USB dongles | use a V4L2 move for pan/tilt, power the camera on, then retry |
+| `read calibration <path>: No such file or directory` | no calibration file at the default or `--calibration` path | run the ptzcam-calibrate skill, or pass `--calibration` |
+| `direction '<name>' is not calibrated; run the ptzcam-calibrate procedure` | the file exists but lacks that direction | add the entry, then verify with a move |
+| `calibration for '<direction>' has unknown control '<name>'` | a calibration entry names a control other than pan, tilt or zoom | fix the entry to pan, tilt or zoom |
+| `expected ident at line N column M` | the calibration file is not valid JSON | rewrite it as the JSON object the ptzcam-calibrate skill documents |
+| `mode 'absolute' requires a zoom value` or `action 'absolute' requires a focus value` | absolute mode without its position | add `--zoom` or `--focus` |
+| `unknown <field> '<value>'; use ...` | a value outside the accepted set | use the values named in the message |
+| `open /dev/videoN: ...` | the video node is absent or not permitted | set `PTZCAM_V4L2_DEVICE`, confirm access to the node, replug the camera |
+| `hex string must have an even number of digits` or `frame must be 1..=16 bytes of hex` | malformed `--frame` | fix the hex; the address byte and the 0xFF terminator are added by the tool |
+| `invalid hex byte '<pair>'` | non-hex characters inside `--frame` | keep `--frame` to hex digits and optional whitespace |
+| `error: the following required arguments were not provided` with exit 2 | a required flag is missing | run `bin/ptzcam-mcp <subcommand> --help` |
+| `Error: connection closed: initialize request` with exit 1 | the binary was started with no subcommand on empty stdin, so the stdio server got EOF during the handshake | send an initialize request as in Verification, or name a subcommand |
+
+`ptzcam-status` reports a failed video node as the normal field
+`v4l2_open_error` and still exits 0; any other subcommand that needs the node
+returns a top-level `error`.
+
+Rows reproduced on this machine: serial open failure, missing `PTZCAM_IP_HOST`,
+missing calibration file, an uncalibrated direction, an unknown calibration
+control, malformed calibration JSON, the `unknown ...` validation messages, the
+absolute mode checks, the hex checks, the missing-device error, and the clap
+usage error. Rows taken from src/transport.rs without a live serial port: `no
+VISCA reply within timeout`, `VISCA error: syntax error`, and `VISCA error:
+command not executable`. The check that settles them is a working VISCA link,
+then `bin/ptzcam-mcp ptzcam-visca-inquiry --kind power`.
 
 ## Rules
 
-- Use the V4L2 tools as the canonical position source and the primary
-  movement path; on this camera V4L2 pan/tilt/zoom writes move the motor
-  (verified live) and the position reads reflect the actual values.
-- When a logical direction ("up", "left") does not match the physical
-  movement, run the ptzcam-calibrate skill: it probes each axis, records
-  the mapping to the calibration file, and then `ptzcam-move-dir` uses it.
-- VISCA inquiries and home are verified over the camera's USB serial
-  dongle; parameterized VISCA pan/tilt commands (drive, relative,
-  absolute) require the VISCA cable — some cameras reject them over the
-  USB dongle with a syntax error, so fall back to V4L2 moves.
-- Directional drives auto-stop after `duration_ms`; the camera keeps moving
-  until a stop is sent, so never leave a drive running.
-- VISCA over serial can return an empty reply on the first contact after
-  the port opens; retry once after a short delay.
-- The V4L2 device can be open by OBS while the server reads/writes controls;
-  control access does not conflict with streaming.
-- All movements are physical: confirm the intended direction and duration,
-  and prefer small relative moves or short drives when aiming.
+- All movement is physical. Use small absolute values or short drives,
+  confirm the intended direction, and read the position after each move.
+- `ptzcam-visca-drive` sends its own stop after `duration_ms`; the stop frame
+  goes out after the sleep, so a process killed during the sleep leaves the
+  camera moving. Send `--direction stop` after an interrupted drive.
+- Read ranges with `bin/ptzcam-mcp ptzcam-v4l2-status` instead of assuming a
+  fixed range; V4L2 clamps every value to the device range.
+- README.md records that the reference camera rejects parameterized VISCA
+  pan/tilt over the USB dongle while inquiries, home and focus work, so V4L2
+  is the verified movement path for pan/tilt. Unverified here: /dev/ttyUSB0 is
+  root:dialout and the account is not in that group. The check is
+  `bin/ptzcam-mcp ptzcam-visca-pan-tilt --pan 1000 --tilt 500` after joining
+  dialout.
+- tests/live.rs retries the first serial exchange because the camera can
+  return an empty reply when the port opens; retry once after a short delay.
+- The V4L2 device can be open by a streaming application while the CLI reads
+  and writes controls; control access does not conflict with streaming.
+- No MCP client or registration is needed for these commands; the CLI exit
+  status is the testable result.
 
-## Worked example
+## Routing
 
-Zoom in one step and check the new zoom value:
-
-1. `ptzcam-visca-zoom` with mode `tele`.
-2. `ptzcam-visca-inquiry` with kind `zoom` — read the new position.
-3. Optionally `ptzcam-v4l2-status` for the position in V4L2 units.
+- Axis calibration (swapped or inverted directions, probe interpretation,
+  calibration file format): the ptzcam-calibrate skill.
+- One-shot calls to a server without a native CLI, or `--list` and
+  `--describe`: the mcp-call skill.
+- Release binary in `bin/`: the rust-build skill.
